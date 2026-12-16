@@ -8,11 +8,19 @@ The goal is to give direction once and spend attention on decisions, verificatio
 
 ### Current state
 
-The Go implementation was already untracked at pickup. Inspect `git status --short -uall` alongside the diff. The user deferred the commit workflow until the handoff is complete. Nothing was staged, committed or installed.
+The initial implementation is committed at `9b50a2f`. The checkout was clean before inspection work. The new changes are unstaged, including new files under `internal/inspect` and `internal/check`. The commit workflow remains deferred.
 
 Start at [AGENTS.md](AGENTS.md) for the package map. Each feature owns its behavior, queries and Go tests. Command dispatch lives in `cmd/jmux`. The picker and pane routing share one queue order. Prefer names, simple control flow and executable examples over comments.
 
 `jmux check` now records Git fingerprints before and after execution. `jmux log` compares them from the original directory. The additive `check_inputs` table leaves the Fleet `runs` schema intact. Old checks remain readable with unknown inputs. Fingerprinting stays off the picker and status paths. It reads all non-ignored untracked files, so large generated trees can be expensive. Ignored files, environment changes and edits reverted between reads can escape detection. Logs remain editable.
+
+### Repository inspection
+
+Use `jmux inspect` or `jmux inspect --json` from any directory in a worktree. It reads root-level instructions, Make targets and simple GitHub Actions steps, lists candidate checks with source lines and shows the latest exact command run from that root. Discovery never executes a recipe. Candidates can include examples. Read the source before choosing which checks to run. Shell expansions, CI matrices, working-directory overrides and nested instructions need manual review.
+
+`internal/inspect` owns discovery and output. `internal/check` owns the evidence comparison and shares record loading with `jmux log`. One Git fingerprint is captured on demand per report. A zero exit needs matching inputs to appear current. The additive `check_limits` table records new deadlines. An overdue runner can still be cleaning up or hashing inputs. Older runs have no known limit.
+
+Checks, history and inspection now use physical paths. Older records saved with a symlink spelling were left untouched because an alias can be retargeted. They remain accessible by ID. Discovery follows in-tree source links and reports skipped sources and oversized lines on stderr or in JSON `warnings`. GitHub Actions literal and folded block headers accept indentation, chomping and trailing comments. Discovery still treats each command line separately.
 
 ### Claude review follow-up
 
@@ -23,16 +31,17 @@ Start at [AGENTS.md](AGENTS.md) for the package map. Each feature owns its behav
 
 ### Verification
 
-The pre-review baseline passed 11 integration tests. Focused tests reproduced missed permissions, lost resume tracking, a forced SQLite lock changing exit 17 to 1, a cancelled retry hiding a failure, a child outliving the runner, slow and nested Git inputs returning unknown, and branch creation from a bare repo failing. The private popup test verified error retention and Ctrl-c dismissal. A separate test caught stale running history after SIGKILL outside tmux.
+The baseline `make verify` passed all 20 integration tests. The new CLI fixture first failed on the missing command, then caught duplicate Makefile citations on a case-insensitive filesystem. Focused tests also caught Make variable assignments being interpreted as targets and missing revision metadata in older rows. Fixed all three.
 
-Ran `gofmt`, focused Go and integration tests, `git diff --check` and final `make verify`. Formatting, vet, Go tests, build, all 20 isolated integration tests and module verification passed. History and pane refresh now both mark dead runners interrupted. The 25-worktree fixture had a 53 ms median list time in the final run.
+Reproduced all four inspection review findings before fixing them. The symlinked checkout test explicitly sets `PWD`. Source fixtures include in-tree and escaping links, a non-directory workflows path, YAML block variants and a command after a line larger than 1 MiB. Both text and JSON retain partial results and warn. A simulated live PID with an elapsed deadline exercises overdue reporting.
+
+Ran `gofmt`, `go test ./internal/inspect ./internal/check`, focused CLI tests, `git diff --check` and final `make verify`. Formatting, vet, Go tests, build, all 24 isolated integration tests and module verification passed.
 
 Real Claude and Codex events still need validation after trust review. The suite uses dummy providers. Daily picker latency and fingerprint cost on large repositories remain unmeasured.
 
 **Next work**
 
-1. Discover repo-specific instructions and test recipes from project files and CI. Start with a temporary repo containing AGENTS.md, a Makefile and a CI workflow. Test that discovery identifies the verification command and cites its source without executing it. Then distinguish missing checks, stale evidence and hung jobs.
-2. Run independent read-only reviews against one snapshot for local changes and PRs. Preserve disagreements, combine duplicates, link findings to the editor and invalidate obsolete findings.
-3. Add editable ticket intake, durable task handoffs and explicit commit and PR preparation. Keep migrations advisory unless the user's policy changes. Keep publishing and destructive cleanup explicit.
+1. Run independent read-only reviews against one snapshot for local changes and PRs. Start with a temporary repo containing staged, unstaged and untracked changes. Give two dummy reviewers the same immutable inputs, edit the live checkout between replies and assert both results are flagged as stale. Preserve disagreements, combine duplicates and link findings to the editor.
+2. Add editable ticket intake, durable task handoffs and explicit commit and PR preparation. Keep migrations advisory unless the user's policy changes. Keep publishing and destructive cleanup explicit.
 
 **Working agreements** — read AGENTS.md, inspect the working tree, reproduce the last result and update this file with decisions, risks, evidence and the next test before finishing. No daemon is required at this stage.

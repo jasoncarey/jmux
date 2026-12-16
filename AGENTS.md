@@ -12,6 +12,7 @@ Start at the command in `cmd/jmux/cli.go`, then work in the feature package. Kee
 | `internal/provider` | Agent launch, hook configuration and event transitions |
 | `internal/attention` | Live pane snapshot, queue order, focus, jumps and dismissal |
 | `internal/check` | Check execution, deadlines, input fingerprints and history |
+| `internal/inspect` | Repository instructions, verification commands, source references and reports |
 
 Keep command dispatch thin. Shared packages handle SQLite setup and schema (`store`), tmux calls (`tmux`) and bounded command output (`command`). Keep queries and decisions with the feature that uses them. Extract shared code when a second caller needs the same behavior.
 

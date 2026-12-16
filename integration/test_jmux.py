@@ -108,6 +108,81 @@ for line in sys.stdin:
         self.env.update(JMUX_RUN="missing", JMUX_STATE_DIR=self.env["JMUX_PINS"])
         self.assertEqual(self.cmd("jmux", "hook"), "")
 
+    def test_inspect(self):
+        (self.repo / "AGENTS.md").write_text("Run `make verify` before handoff.\n")
+        (self.repo / "Makefile").write_text("probe := $(shell touch executed)\nverify:\n\t@touch ran\n")
+        workflows = self.repo / ".github/workflows"
+        workflows.mkdir(parents=True)
+        (workflows / "ci.yml").write_text("jobs:\n  build:\n    steps:\n      - run: make verify\n")
+        subdir = self.repo / "src"
+        subdir.mkdir()
+
+        def inspect():
+            report = json.loads(self.cmd("jmux", "inspect", "--json", cwd=subdir))
+            self.assertEqual(report["root"], str(self.repo))
+            self.assertIn("AGENTS.md", report["instructions"])
+            self.assertEqual(len(report["checks"]), 1)
+            return report["checks"][0]
+
+        item = inspect()
+        self.assertEqual(item["command"], "make verify")
+        self.assertEqual(item["status"], "missing")
+        self.assertCountEqual(item["sources"], ["AGENTS.md:1", "Makefile:2", ".github/workflows/ci.yml:4"])
+        self.assertIn("make verify", self.cmd("jmux", "inspect", cwd=subdir))
+        self.assertFalse((self.repo / "executed").exists())
+        self.assertFalse((self.repo / "ran").exists())
+        (self.repo / "Makefile").write_text("verify:\n\t@true\n")
+        self.cmd("jmux", "check", "--", "make", "verify", cwd=self.repo)
+        self.assertEqual(inspect()["status"], "exit 0")
+        (self.repo / "source").write_text("changed")
+        self.assertEqual(inspect()["status"], "stale")
+        self.cmd("jmux", "check", "--", "make", "verify", cwd=subdir, expected=2)
+        self.assertEqual(inspect()["status"], "stale")
+        (self.repo / "Makefile").write_text("verify:\n\t@false\n")
+        self.cmd("jmux", "check", "--", "make", "verify", cwd=self.repo, expected=2)
+        self.assertEqual(inspect()["status"], "failed")
+
+    def test_inspect_symlinked_checkout(self):
+        alias = self.home / "alias"
+        alias.symlink_to(self.repo, target_is_directory=True)
+        (self.repo / "Makefile").write_text("verify:\n\t@true\n")
+        self.env["PWD"] = str(alias)
+        self.cmd("jmux", "check", "--", "make", "verify", cwd=alias)
+        for cwd in (self.repo, alias):
+            self.env["PWD"] = str(cwd)
+            report = json.loads(self.cmd("jmux", "inspect", "--json", cwd=cwd))
+            self.assertEqual(report["checks"][0]["status"], "exit 0")
+            self.assertIn("inputs match", self.cmd("jmux", "log", cwd=cwd))
+
+    def test_inspect_partial_report(self):
+        (self.repo / "AGENTS.md").write_text("Run `make verify`.\n")
+        (self.repo / "README.md").write_text("x" * (1024 * 1024 + 1) + "\n`make lint`\n")
+        (self.repo / ".github").mkdir()
+        (self.repo / ".github/workflows").write_text("not a directory")
+        report = json.loads(self.cmd("jmux", "inspect", "--json", cwd=self.repo))
+        self.assertEqual([c["command"] for c in report["checks"]], ["make lint", "make verify"])
+        self.assertEqual(report["checks"][0]["sources"], ["README.md:2"])
+        self.assertTrue(any("README.md" in w for w in report["warnings"]))
+        self.assertTrue(any(".github/workflows" in w for w in report["warnings"]))
+        text = subprocess.run(["jmux", "inspect"], cwd=self.repo, env=self.env, check=True,
+                              capture_output=True, text=True, timeout=15)
+        self.assertIn("make verify", text.stdout)
+        self.assertIn("README.md:1", text.stderr)
+        self.assertIn(".github/workflows", text.stderr)
+
+    def test_inspect_timeout(self):
+        (self.repo / "Makefile").write_text("test:\n\t@sleep 10\n")
+        args = ["jmux", "check", "--timeout", "2", "--", "make", "test"]
+        def inspect():
+            return json.loads(self.cmd("jmux", "inspect", "--json", cwd=self.repo))["checks"][0]
+        with subprocess.Popen(args, cwd=self.repo, env=self.env, stdout=subprocess.DEVNULL) as proc:
+            self.wait(lambda: inspect()["status"] == "running")
+            self.assertEqual(proc.wait(timeout=6), 124)
+        item = inspect()
+        self.assertEqual(item["status"], "timeout")
+        self.assertEqual(item["timeout_seconds"], 2)
+        self.assertIn("timeout", self.cmd("jmux", "log", item["id"], cwd=self.repo))
+
     def test_evidence(self):
         self.cmd("jmux", "check", "--", "sh", "-c", "echo failure; exit 17", expected=17)
         history = self.cmd("jmux", "log")

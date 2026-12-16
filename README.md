@@ -30,6 +30,26 @@ jmux supports linked worktrees of bare repositories. If another repository alrea
 
 Only a top-level turn can produce an unread reply. Focus clears a reply. A subagent permission request flags the parent pane until the requesting agent makes progress, stops, the turn ends or you dismiss the alert. Claude API failures appear under Prefix a. Switching conversations with `/resume` keeps the same pane registered.
 
+### Find the project's checks
+
+Run `jmux inspect` anywhere in a Git worktree. Use `jmux inspect --json` for agents. The report lists instruction files, candidate checks, each command's source locations and the latest matching local evidence. Discovery reads files without running their commands or evaluating Makefiles.
+
+jmux looks for literal commands in root-level AGENTS.md, CLAUDE.md, CONTRIBUTING.md and README.md, common verification targets in Makefiles, and simple GitHub Actions `run` steps. It recognizes common Make, Go, Cargo, pytest and JavaScript checks. It scans literal and folded YAML blocks one line at a time. Treat the results as suggestions. Commands split across lines, shell expressions, CI matrices, working-directory overrides and nested project instructions need manual review.
+
+Source files can link to other files inside the worktree. When an optional source is unreadable, a link escapes the worktree or a line exceeds the 1 MiB buffer, inspection continues. Look for warnings on stderr in text mode or in the optional `warnings` array in JSON.
+
+Run a chosen command from the worktree root with `jmux check`. For example, in this repo use `jmux check -- make verify`, then run `jmux inspect` again. Evidence matches the exact command and physical directory, including when you enter through a symlink. An aggregate check doesn't give separate credit to its dependencies.
+
+| Status | Meaning |
+| --- | --- |
+| `missing` | No matching wrapped check was recorded. |
+| `exit 0` | The latest check succeeded and its recorded Git inputs match. |
+| `stale` or `unknown` | The check exited zero but inputs changed or couldn't be compared. |
+| `running` or `overdue` | The runner is live. Overdue means the recorded time limit has elapsed, which can include cleanup or fingerprinting. |
+| `failed`, `timeout` or `interrupted` | Inspect the check's log before retrying. |
+
+The inspection command's own exit status reports whether the report was generated successfully. Read each check's status to evaluate the evidence.
+
 ### Check evidence
 
 ```sh

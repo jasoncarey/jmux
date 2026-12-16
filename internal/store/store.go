@@ -49,7 +49,9 @@ func Open() (*DB, error) {
  conversation TEXT, turn TEXT, tool TEXT, command TEXT, revision TEXT,
  started REAL, exit_code INTEGER, dismissed INTEGER DEFAULT 0);
 CREATE TABLE IF NOT EXISTS check_inputs (
- run_id TEXT PRIMARY KEY, initial TEXT NOT NULL, final TEXT NOT NULL)`)
+ run_id TEXT PRIMARY KEY, initial TEXT NOT NULL, final TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS check_limits (
+ run_id TEXT PRIMARY KEY, seconds INTEGER NOT NULL)`)
 	if err != nil {
 		db.Close()
 		return nil, err

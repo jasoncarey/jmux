@@ -8,6 +8,7 @@ import (
 
 	"github.com/jasoncarey/jmux/internal/attention"
 	"github.com/jasoncarey/jmux/internal/check"
+	"github.com/jasoncarey/jmux/internal/inspect"
 	"github.com/jasoncarey/jmux/internal/provider"
 	"github.com/jasoncarey/jmux/internal/store"
 	"github.com/jasoncarey/jmux/internal/tmux"
@@ -23,6 +24,7 @@ const usage = `jmux · Git worktrees and coding agents in tmux
   jmux run claude|codex [args...]    track an interactive agent
   jmux hooks claude|codex           print hook configuration
   jmux check [--timeout SEC] -- CMD record a noninteractive check
+  jmux inspect [--json]             show repository instructions and check evidence
   jmux log [ID]                     show recent checks or a full log`
 
 func run(args []string) (int, error) {
@@ -62,6 +64,8 @@ func run(args []string) (int, error) {
 	}
 	origin, _ := os.Getwd()
 	switch cmd {
+	case "inspect":
+		return inspect.Run(db, args)
 	case "check":
 		return check.Run(db, args)
 	case "log":

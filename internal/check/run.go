@@ -15,6 +15,14 @@ import (
 	"github.com/jasoncarey/jmux/internal/tmux"
 )
 
+func workingDirectory() (string, error) {
+	dir, err := os.Getwd()
+	if err != nil {
+		return "", err
+	}
+	return filepath.EvalSymlinks(dir)
+}
+
 func Run(db *store.DB, args []string) (int, error) {
 	fs := flag.NewFlagSet("check", flag.ContinueOnError)
 	timeout := fs.Int("timeout", 300, "timeout in seconds")
@@ -24,7 +32,7 @@ func Run(db *store.DB, args []string) (int, error) {
 	if fs.NArg() == 0 || *timeout <= 0 {
 		return 2, errors.New("check [--timeout seconds] -- command ...")
 	}
-	path, err := os.Getwd()
+	path, err := workingDirectory()
 	if err != nil {
 		return 1, err
 	}
@@ -46,9 +54,20 @@ func Run(db *store.DB, args []string) (int, error) {
 	defer f.Close()
 	before := captureInputs()
 	start := store.Now()
-	_, err = db.Exec(`INSERT INTO runs(id,server,pane,pid,provider,path,state,changed,started,command,revision)
+	tx, err := db.Begin()
+	if err != nil {
+		return 1, err
+	}
+	defer tx.Rollback()
+	_, err = tx.Exec(`INSERT INTO runs(id,server,pane,pid,provider,path,state,changed,started,command,revision)
  VALUES(?,?,?,?,'check',?,'running',?,?,?,?)`, id, tmux.ServerID(), os.Getenv("TMUX_PANE"), os.Getpid(), path, start, start, label, before.revision)
 	if err != nil {
+		return 1, err
+	}
+	if _, err := tx.Exec("INSERT INTO check_limits(run_id,seconds) VALUES(?,?)", id, *timeout); err != nil {
+		return 1, err
+	}
+	if err := tx.Commit(); err != nil {
 		return 1, err
 	}
 	fmt.Printf("jmux %s · %s · timeout %ds\n%s\n", id[:8], label, *timeout, file)
