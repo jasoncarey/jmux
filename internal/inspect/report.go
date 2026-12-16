@@ -6,13 +6,12 @@ import (
 	"fmt"
 	"maps"
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"unicode"
 
 	"github.com/jasoncarey/jmux/internal/check"
-	"github.com/jasoncarey/jmux/internal/command"
+	"github.com/jasoncarey/jmux/internal/repo"
 	"github.com/jasoncarey/jmux/internal/store"
 )
 
@@ -33,32 +32,36 @@ func Run(db *store.DB, args []string) (int, error) {
 	if len(args) > 1 || len(args) == 1 && args[0] != "--json" {
 		return 2, errors.New("usage: jmux inspect [--json]")
 	}
-	root, err := command.Output("git", "rev-parse", "--show-toplevel")
+	root, err := repo.Root()
 	if err != nil {
 		return 1, err
 	}
-	root, err = filepath.EvalSymlinks(root)
+	result, err := Read(db, root)
 	if err != nil {
 		return 1, err
-	}
-	d, err := discover(root)
-	if err != nil {
-		return 1, err
-	}
-	names := slices.Sorted(maps.Keys(d.sources))
-	evidence, err := check.Latest(db, root, names)
-	if err != nil {
-		return 1, err
-	}
-	result := report{Root: root, Instructions: d.instructions, Checks: []recipeCheck{}, Warnings: d.warnings}
-	for _, name := range names {
-		result.Checks = append(result.Checks, recipeCheck{name, d.sources[name], evidence[name]})
 	}
 	if len(args) == 1 {
 		return 0, json.NewEncoder(os.Stdout).Encode(result)
 	}
 	result.print()
 	return 0, nil
+}
+
+func Read(db *store.DB, root string) (report, error) {
+	d, err := discover(root)
+	if err != nil {
+		return report{}, err
+	}
+	names := slices.Sorted(maps.Keys(d.sources))
+	evidence, err := check.Latest(db, root, names)
+	if err != nil {
+		return report{}, err
+	}
+	result := report{Root: root, Instructions: d.instructions, Checks: []recipeCheck{}, Warnings: d.warnings}
+	for _, name := range names {
+		result.Checks = append(result.Checks, recipeCheck{name, d.sources[name], evidence[name]})
+	}
+	return result, nil
 }
 
 func display(path string) string {

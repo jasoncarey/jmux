@@ -108,6 +108,315 @@ for line in sys.stdin:
         self.env.update(JMUX_RUN="missing", JMUX_STATE_DIR=self.env["JMUX_PINS"])
         self.assertEqual(self.cmd("jmux", "hook"), "")
 
+    def reviewer(self, name, body):
+        script = self.home / "bin" / name
+        script.write_text("""#!/usr/bin/env python3
+import hashlib, json, os, sys, time
+from pathlib import Path
+raw = sys.stdin.buffer.read()
+snapshot = json.loads(raw)
+repo = Path(__file__).resolve().parents[1] / "api"
+assert Path.cwd() == Path.home() != repo
+assert "TMUX" not in os.environ and "JMUX_RUN" not in os.environ
+""" + body)
+        script.chmod(0o755)
+        return name
+
+    def test_review_nested_checkout(self):
+        nested = self.repo / "sub"
+        self.cmd("git", "init", "-q", "-b", "main", str(nested))
+        (nested / "secret").write_text("nested contents")
+        (self.repo / "ordinary").mkdir()
+        (self.repo / "ordinary/file").write_text("review me")
+        body = """
+assert [f["path"] for f in snapshot["untracked"]] == ["ordinary/file"]
+assert b"nested contents" not in raw
+print('{"findings":[]}')
+"""
+        report = json.loads(self.cmd("jmux", "review", "--json", "--",
+                                     self.reviewer("one", body), self.reviewer("two", body),
+                                     cwd=self.repo))
+        self.assertEqual([r["freshness"] for r in report["reviews"]], ["current", "current"])
+
+    def test_review_shared_snapshot(self):
+        source = self.repo / "source"
+        source.write_text("staged\n")
+        self.cmd("git", "add", "source", cwd=self.repo)
+        source.write_text("working\n")
+        extra = self.repo / "extra file"
+        extra.write_text("before")
+        (self.repo / ".git/info/exclude").write_text("ignored\n")
+        (self.repo / "ignored").write_text("private")
+        self.env.update(TMUX="private", JMUX_RUN="parent")
+        body = """
+assert "+staged" in snapshot["staged"] and "+working" in snapshot["unstaged"]
+assert len(snapshot["untracked"]) == 1
+assert snapshot["untracked"][0]["path"] == "extra file"
+assert snapshot["untracked"][0]["content"] == "before"
+assert b"private" not in raw
+try:
+    (repo / "source").read_text()
+except PermissionError:
+    pass
+else:
+    raise AssertionError("reviewer could read the live checkout")
+try:
+    (repo / "forbidden").touch()
+except PermissionError:
+    pass
+else:
+    raise AssertionError("reviewer could write to checkout")
+name = Path(__file__).name
+if name == "second":
+    while not (repo.parent / "release").exists():
+        time.sleep(0.02)
+print(json.dumps({"findings": [
+    dict(path="source", line=1, message=hashlib.sha256(raw).hexdigest()),
+    dict(path="source", line=1, message="keep" if name == "first" else "remove")
+]}))
+"""
+        args = ["jmux", "review", "--json", "--timeout", "5", "--",
+                self.reviewer("first", body), self.reviewer("second", body)]
+        with subprocess.Popen(args, cwd=self.repo, env=self.env, text=True,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
+            progress = proc.stderr.readline()
+            extra.write_text("after")
+            (self.home / "release").touch()
+            out, err = proc.communicate(timeout=10)
+            self.assertIn("first replied", progress, (out, progress, err))
+            self.assertEqual(proc.returncode, 1, (out, err))
+        report = json.loads(out)
+        self.assertEqual([r["freshness"] for r in report["reviews"]], ["stale", "stale"])
+        findings = {f["message"]: f["reviewers"] for f in report["findings"]}
+        self.assertEqual(findings, {report["snapshot"]: ["first", "second"],
+                                    "keep": ["first"], "remove": ["second"]})
+        self.assertFalse((self.repo / "forbidden").exists())
+        self.assertEqual(self.cmd("git", "show", ":source", cwd=self.repo), "staged")
+        self.assertEqual(source.read_text(), "working\n")
+
+    def test_review_pull_request(self):
+        def git(*args):
+            return self.cmd("git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                            *args, cwd=self.repo)
+        git("switch", "-c", "topic")
+        (self.repo / "source").write_text("topic change\n")
+        git("add", "source")
+        git("commit", "-qm", "topic")
+        git("switch", "main")
+        (self.repo / "other").write_text("base only\n")
+        git("add", "other")
+        git("commit", "-qm", "base")
+        (self.repo / "dirty").write_text("local only")
+        body = """
+assert "+topic change" in snapshot["patch"]
+assert b"base only" not in raw and b"local only" not in raw
+print(json.dumps({"findings": [dict(path="source", line=1, message="check this")]}))
+"""
+        subdir = self.repo / "nested"
+        subdir.mkdir()
+        args = ["--base", "main", "--head", "topic", "--",
+                self.reviewer("one", body), self.reviewer("two", body)]
+        report = json.loads(self.cmd("jmux", "review", "--json", *args, cwd=subdir))
+        self.assertEqual(report["head"], git("rev-parse", "topic"))
+        self.assertEqual(report["base"], git("rev-parse", "main"))
+        self.assertEqual([r["freshness"] for r in report["reviews"]], ["current", "current"])
+        self.assertEqual(git("branch", "--show-current"), "main")
+        git("switch", "topic")
+        text = self.cmd("jmux", "review", *args, cwd=subdir)
+        self.assertIn(f"{self.repo}/source:1:1:", text)
+        self.assertEqual(text.count("check this"), 1)
+        quickfix = self.home / "quickfix"
+        quickfix.write_text(text + "\n")
+        self.cmd("nvim", "--headless", "-u", "NONE", "-i", "NONE", "-n", "-q", str(quickfix),
+                 "-c", "if expand('%:p') !=# getcwd().'/source' || getqflist()[0].lnum != 1 | cquit | endif",
+                 "-c", "qa!", cwd=self.repo)
+
+    def test_review_head_paths(self):
+        self.cmd("git", "switch", "-c", "topic", cwd=self.repo)
+        (self.repo / "file").write_text("topic file")
+        (self.repo / "folder").mkdir()
+        (self.repo / "folder/child").write_text("topic child")
+        (self.repo / "normal").write_text("other finding")
+        self.cmd("git", "add", ".", cwd=self.repo)
+        self.cmd("git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                 "commit", "-qm", "topic", cwd=self.repo)
+        self.cmd("git", "switch", "main", cwd=self.repo)
+        (self.repo / "file").mkdir()
+        (self.repo / "folder").write_text("local file")
+        body = """
+paths = ["file", "folder/child", "normal"]
+print(json.dumps({"findings": [dict(path=p, line=1, message=p) for p in paths]}))
+"""
+        args = ["jmux", "review", "--json", "--base", "main", "--head", "topic", "--"]
+        good = self.reviewer("good", body)
+        other = self.reviewer("other", body)
+        report = json.loads(self.cmd(*args, good, other, cwd=self.repo))
+        self.assertEqual([f["path"] for f in report["findings"]], ["file", "folder/child", "normal"])
+        text = subprocess.run(["jmux", "review", "--base", "main", "--head", "topic", "--", good, other],
+                              cwd=self.repo, env=self.env, text=True, capture_output=True,
+                              timeout=15, check=True)
+        self.assertIn(f"{self.repo}/normal:1:1:", text.stdout)
+        self.assertNotIn(f"{self.repo}/file:1:1:", text.stdout)
+        self.assertIn('"file" line 1', text.stderr)
+        self.assertIn('"folder/child" line 1', text.stderr)
+        mixed = self.reviewer("mixed", body.replace('"file",', '"folder", "file",'))
+        report = json.loads(self.cmd(*args, good, mixed, cwd=self.repo, expected=1))
+        self.assertIn("folder", report["reviews"][1]["error"])
+        self.assertEqual([f["path"] for f in report["findings"]], ["file", "folder/child", "normal"])
+        for finding in report["findings"]:
+            self.assertEqual(finding["reviewers"], ["good", "mixed"])
+
+    def test_review_partial_results(self):
+        (self.repo / "file").write_text("change")
+        good = self.reviewer("good", """
+f = dict(path="file", line=1, message="keep me")
+print(json.dumps({"findings": [f, f]}))
+""")
+        invalid = self.reviewer("invalid", "print('looks fine')")
+        slow = self.reviewer("slow", "time.sleep(20)")
+        failed = self.reviewer("failed", "print('{\"findings\":[]}')\nsys.exit(7)")
+        report = json.loads(self.cmd("jmux", "review", "--json", "--timeout", "2", "--",
+                                     good, invalid, slow, failed, cwd=self.repo, expected=1))
+        self.assertEqual(report["findings"], [dict(path="file", line=1, message="keep me",
+                                                   reviewers=["good"])])
+        results = report["reviews"]
+        self.assertNotIn("error", results[0])
+        self.assertIn("findings", results[1]["error"])
+        self.assertIn("deadline", results[2]["error"])
+        self.assertIn("exit status 7", results[3]["error"])
+
+    def test_review_moving_ref(self):
+        self.cmd("git", "branch", "base", cwd=self.repo)
+        (self.repo / "file").write_text("added")
+        self.cmd("git", "add", "file", cwd=self.repo)
+        commit = ["git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                  "commit", "-qm"]
+        self.cmd(*commit, "add file", cwd=self.repo)
+        fast = self.reviewer("fast", """print('{"findings":[]}')""")
+        slow = self.reviewer("waiting", """
+while not (repo.parent / "release").exists():
+    time.sleep(0.02)
+print('{"findings":[]}')
+""")
+        args = ["jmux", "review", "--json", "--timeout", "5", "--base", "base", "--", fast, slow]
+        with subprocess.Popen(args, cwd=self.repo, env=self.env, text=True,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
+            progress = proc.stderr.readline()
+            self.cmd(*commit, "move head", "--allow-empty", cwd=self.repo)
+            (self.home / "release").touch()
+            out, err = proc.communicate(timeout=10)
+            self.assertIn("fast replied", progress, (out, progress, err))
+            self.assertEqual(proc.returncode, 1, (out, err))
+        self.assertEqual([r["freshness"] for r in json.loads(out)["reviews"]], ["stale", "stale"])
+
+    def test_task_handoff(self):
+        def task(*args, expected=0):
+            return self.cmd("jmux", "task", *args, cwd=self.repo, expected=expected)
+
+        editor = self.home / "bin" / "edit-note"
+        editor.write_text("""#!/bin/sh
+test -f "$1" || exit 2
+printf '%s\\n' "$NOTE" >> "$1"
+""")
+        editor.chmod(0o755)
+        self.env.update(EDITOR=str(editor), NOTE="Private ticket")
+        task("new", "API-42")
+        task("new", "API-42", expected=1)
+        self.env["NOTE"] = "Acceptance criteria"
+        task("edit", "API-42")
+        self.env["NOTE"] = "Next test"
+        task("handoff", "API-42")
+        self.env["EDITOR"] = "/usr/bin/false"
+        task("edit", "API-42", expected=1)
+        self.assertIn("API-42", task("list"))
+        sub = self.repo / "sub"
+        sub.mkdir()
+        note = self.cmd("jmux", "task", "show", "API-42", cwd=sub)
+        self.assertIn("Private ticket\nAcceptance criteria", note)
+        self.assertIn("Next test", note)
+        self.assertEqual(self.cmd("git", "status", "--porcelain", cwd=self.repo), "")
+        other = self.home / "other"
+        self.cmd("git", "worktree", "add", "-q", "--detach", str(other), cwd=self.repo)
+        self.assertEqual(self.cmd("jmux", "task", "list", cwd=other), "")
+
+    def test_prepare(self):
+        def git(*args):
+            return self.cmd("git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                            *args, cwd=self.repo)
+        git("switch", "-c", "topic")
+        self.cmd("jmux", "prepare", "commit", cwd=self.repo, expected=1)
+        (self.repo / "migrations").mkdir()
+        (self.repo / "migrations/001.sql").write_text("staged\n")
+        (self.repo / "Makefile").write_text("verify:\n\t@true\n")
+        git("add", ".")
+        (self.repo / "local").write_text("private")
+        before = git("status", "--porcelain")
+        self.cmd("jmux", "check", "--", "make", "verify", cwd=self.repo)
+        draft = self.cmd("jmux", "prepare", "commit", cwd=self.repo)
+        self.assertIn("migrations/001.sql", draft)
+        self.assertIn("Migration", draft)
+        self.assertNotIn("private", draft)
+        self.assertIn("make verify", draft)
+        self.assertIn("whole checkout", draft)
+        self.assertIn("outside the selected diff", draft)
+        self.assertEqual(git("status", "--porcelain"), before)
+        git("commit", "-qm", "Add schema")
+        git("add", "local")
+        before = git("status", "--porcelain")
+        refs = git("show-ref")
+        draft = self.cmd("jmux", "prepare", "pr", "main", cwd=self.repo)
+        self.assertIn("Add schema", draft)
+        self.assertIn("migrations/001.sql", draft)
+        self.assertNotIn("private", draft)
+        self.assertIn("stale", draft)
+        self.assertEqual(git("status", "--porcelain"), before)
+        self.assertEqual(git("show-ref"), refs)
+
+    def test_task_rejected_draft(self):
+        editor = self.home / "bin" / "edit-note"
+        editor.write_text('#!/bin/sh\ncat "$HOME/input" > "$1"\n')
+        editor.chmod(0o755)
+        self.env.update(EDITOR=str(editor))
+        source = self.home / "input"
+        source.write_text("original")
+        self.cmd("jmux", "task", "new", "issue", cwd=self.repo)
+        for data in (b"pasted\x1b[31mtext", b"one\rtwo", b"", b"x" * (1024 * 1024 + 100)):
+            with self.subTest(size=len(data)):
+                source.write_bytes(data)
+                result = subprocess.run(["jmux", "task", "edit", "issue"], cwd=self.repo,
+                                        env=self.env, capture_output=True, text=True, timeout=15)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("draft saved to ", result.stderr)
+                draft = Path(result.stderr.split("draft saved to ")[1].removesuffix(")\n"))
+                self.assertTrue(draft.is_relative_to(self.home / ".local/state/jmux"))
+                self.assertEqual(draft.read_bytes(), data)
+                self.assertEqual(draft.stat().st_mode & 0o777, 0o600)
+                self.assertIn("original", self.cmd("jmux", "task", "show", "issue", cwd=self.repo))
+
+    def test_task_overlapping_edits(self):
+        editor = self.home / "bin" / "edit-note"
+        editor.write_text("""#!/bin/sh
+set -e
+echo original > "$1"
+""")
+        editor.chmod(0o755)
+        self.env.update(EDITOR=str(editor))
+        self.cmd("jmux", "task", "new", "issue", cwd=self.repo)
+        editor.write_text("""#!/bin/sh
+set -e
+echo newer | jmux task edit issue --stdin
+echo unsaved > "$1"
+""")
+        result = subprocess.run(["jmux", "task", "edit", "issue"], cwd=self.repo, env=self.env,
+                                capture_output=True, text=True, timeout=15)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("newer", self.cmd("jmux", "task", "show", "issue", cwd=self.repo))
+        drafts = list((self.home / ".local/state/jmux").glob("unsaved-*.md"))
+        self.assertEqual(len(drafts), 1, result.stderr)
+        self.assertIn(str(drafts[0]), result.stderr)
+        self.assertEqual(drafts[0].read_text().strip(), "unsaved")
+        self.assertEqual(drafts[0].stat().st_mode & 0o777, 0o600)
+
     def test_inspect(self):
         (self.repo / "AGENTS.md").write_text("Run `make verify` before handoff.\n")
         (self.repo / "Makefile").write_text("probe := $(shell touch executed)\nverify:\n\t@touch ran\n")

@@ -13,8 +13,11 @@ Start at the command in `cmd/jmux/cli.go`, then work in the feature package. Kee
 | `internal/attention` | Live pane snapshot, queue order, focus, jumps and dismissal |
 | `internal/check` | Check execution, deadlines, input fingerprints and history |
 | `internal/inspect` | Repository instructions, verification commands, source references and reports |
+| `internal/review` | Snapshot capture, reviewer processes and merged findings |
+| `internal/task` | Private tickets and handoffs |
+| `internal/prepare` | Commit templates, PR drafts and migration advisories |
 
-Keep command dispatch thin. Shared packages handle SQLite setup and schema (`store`), tmux calls (`tmux`) and bounded command output (`command`). Keep queries and decisions with the feature that uses them. Extract shared code when a second caller needs the same behavior.
+Keep command dispatch thin. Shared packages handle SQLite setup and schema (`store`), tmux calls (`tmux`), worktree roots and revision resolution (`repo`) and bounded command output (`command`). Keep queries and decisions with the feature that uses them. Extract shared code when a second caller needs the same behavior.
 
 ## Make a change
 

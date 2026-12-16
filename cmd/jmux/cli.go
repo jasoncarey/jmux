@@ -9,8 +9,11 @@ import (
 	"github.com/jasoncarey/jmux/internal/attention"
 	"github.com/jasoncarey/jmux/internal/check"
 	"github.com/jasoncarey/jmux/internal/inspect"
+	"github.com/jasoncarey/jmux/internal/prepare"
 	"github.com/jasoncarey/jmux/internal/provider"
+	"github.com/jasoncarey/jmux/internal/review"
 	"github.com/jasoncarey/jmux/internal/store"
+	"github.com/jasoncarey/jmux/internal/task"
 	"github.com/jasoncarey/jmux/internal/tmux"
 	"github.com/jasoncarey/jmux/internal/workspace"
 )
@@ -25,6 +28,9 @@ const usage = `jmux · Git worktrees and coding agents in tmux
   jmux hooks claude|codex           print hook configuration
   jmux check [--timeout SEC] -- CMD record a noninteractive check
   jmux inspect [--json]             show repository instructions and check evidence
+  jmux review [--base REF] -- A B   review local or PR changes with two adapters
+  jmux task list | ACTION ID        new, edit, show or handoff a private task
+  jmux prepare commit | pr BASE     draft from staged files or committed PR changes
   jmux log [ID]                     show recent checks or a full log`
 
 func run(args []string) (int, error) {
@@ -38,6 +44,8 @@ func run(args []string) (int, error) {
 		return 0, nil
 	case "__supervise":
 		return check.Supervise(args), nil
+	case "review":
+		return review.Run(args)
 	case "hooks":
 		if len(args) != 1 || !provider.Supported(args[0]) {
 			return 2, errors.New("hooks expects claude or codex")
@@ -64,6 +72,10 @@ func run(args []string) (int, error) {
 	}
 	origin, _ := os.Getwd()
 	switch cmd {
+	case "task":
+		return task.Run(db, args)
+	case "prepare":
+		return prepare.Run(db, args)
 	case "inspect":
 		return inspect.Run(db, args)
 	case "check":

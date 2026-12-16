@@ -50,6 +50,10 @@ func Open() (*DB, error) {
  started REAL, exit_code INTEGER, dismissed INTEGER DEFAULT 0);
 CREATE TABLE IF NOT EXISTS check_inputs (
  run_id TEXT PRIMARY KEY, initial TEXT NOT NULL, final TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS task_notes (
+ path TEXT NOT NULL, task TEXT NOT NULL, version INTEGER NOT NULL,
+ kind TEXT NOT NULL, body TEXT NOT NULL, created TEXT DEFAULT CURRENT_TIMESTAMP,
+ PRIMARY KEY(path,task,version));
 CREATE TABLE IF NOT EXISTS check_limits (
  run_id TEXT PRIMARY KEY, seconds INTEGER NOT NULL)`)
 	if err != nil {

@@ -73,6 +73,47 @@ Run `jmux log` from the check's original directory to compare the checkout with 
 
 Only wrapped checks are observed. Fingerprints exclude ignored files and the environment. They can miss transient changes between reads. Local logs are editable, and a zero exit alone cannot establish coverage.
 
+### Keep a private ticket and handoff
+
+```sh
+jmux task new API-42
+jmux task edit API-42
+jmux task handoff API-42
+jmux task show API-42
+jmux task list
+```
+
+Run these from anywhere in the worktree. The first three open `VISUAL`, `EDITOR` or `nvim` in that order. Use a single executable name or path. Append `--stdin` to supply the full note directly, for example `jmux task new API-42 --stdin < ~/ticket.md`. Notes accept up to 1 MiB of UTF-8 text.
+
+Use the ticket for scope and acceptance criteria. Append a handoff with decisions, commands actually run, unresolved issues and the next test. `show` prints the latest ticket and all handoffs in order. The local SQLite database keeps previous revisions. If an editor draft fails validation, jmux keeps the original file in the private state directory and prints its path. A conflicting database edit also leaves a recovery draft. Tasks follow the physical worktree path, so moving a worktree changes which tasks you see. Keep secrets out of notes.
+
+### Review a snapshot
+
+```sh
+jmux review -- reviewer-a reviewer-b
+jmux review --json --base origin/main --head topic -- reviewer-a reviewer-b
+```
+
+Replace the names with two or more trusted adapter executables installed outside the checkout. These are user-supplied programs. jmux never selects a provider implicitly. With `--base`, jmux compares the merge base to `--head` (default `HEAD`) using local Git refs. It leaves the active branch alone. Without `--base`, the input includes staged and unstaged diffs and **non-ignored untracked files**. Untracked nested Git checkouts are skipped. Review their contents separately. Check for private data before using an adapter that sends inputs elsewhere.
+
+Each adapter runs concurrently with private scratch space, a separate home and only `PATH`, `HOME` and `TMPDIR` supplied. macOS `/usr/bin/sandbox-exec` restricts file writes to scratch space and blocks reading file contents under the live checkout. There is no unsandboxed fallback. Other file reads and network access remain possible. Use trusted adapters only.
+
+Each adapter reads the same JSON bytes on stdin. Local input contains `head`, `staged`, `unstaged` and `untracked`. Each untracked entry has a path, Git mode and content. Links contain their target and non-UTF-8 bytes use `"encoding":"base64"`. PR input contains `head`, `base`, `merge_base` and `patch`. The serialized snapshot limit is 32 MiB. The adapter must exit zero and write a single JSON object of at most 1 MiB to stdout.
+
+```json
+{"findings":[{"path":"internal/example.go","line":12,"message":"Handle the empty result before indexing."}]}
+```
+
+Use relative paths, one-based lines and single-line messages. Return `{"findings":[]}` for no findings. Exact duplicates combine reviewer names. Different messages remain separate. PR paths must name a file at the captured head commit. Invalid findings cause a nonzero exit and valid findings from the same reply remain available. Text output works with Neovim quickfix. Save stdout outside the checkout and use `nvim -q <file>`. Links open the current checkout, so check the reviewed revision before editing. PR locations that conflict with local directories or unsafe links appear on stderr instead of in quickfix. JSON includes those findings.
+
+jmux rechecks the snapshot after the last reviewer finishes. A change marks every reply stale. Failed comparisons yield unknown freshness. Transient edits between captures can escape detection. `--timeout SEC` sets the shared reviewer deadline (default 300 seconds). A failed adapter, stale snapshot or unknown freshness returns nonzero and preserves available findings. Exit zero only reports that the replies were collected against matching inputs. Human review is still required.
+
+### Prepare a commit or pull request
+
+`jmux prepare commit` prints a commented commit template for staged files. `jmux prepare pr origin/main` prints an editable Markdown draft for commits on HEAD since the merge base. Both include the current checkout's check evidence and flag changes outside the selected diff. Verify that the checks cover what you plan to ship. SQL files and common migration directories trigger an advisory.
+
+Review and edit the output before using it. These commands omit private task notes and never stage, commit, push, publish, apply migrations or clean up a worktree.
+
 ### Configuration
 
 | Variable | Purpose |
