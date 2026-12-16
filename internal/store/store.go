@@ -1,0 +1,58 @@
+package store
+
+import (
+	"cmp"
+	"crypto/rand"
+	"database/sql"
+	"encoding/hex"
+	"net/url"
+	"os"
+	"path/filepath"
+	"time"
+
+	_ "github.com/mattn/go-sqlite3"
+)
+
+type DB struct {
+	*sql.DB
+	Root string
+}
+
+func Now() float64 { return float64(time.Now().UnixMicro()) / 1e6 }
+
+func NewID() string {
+	var b [16]byte
+	rand.Read(b[:])
+	return hex.EncodeToString(b[:])
+}
+
+func Open() (*DB, error) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return nil, err
+	}
+	state := cmp.Or(os.Getenv("XDG_STATE_HOME"), filepath.Join(home, ".local/state"))
+	root := cmp.Or(os.Getenv("JMUX_STATE_DIR"), filepath.Join(state, "jmux"))
+	if err := os.MkdirAll(root, 0700); err != nil {
+		return nil, err
+	}
+
+	u := url.URL{Scheme: "file", Path: filepath.Join(root, "fleet.db"), RawQuery: "_busy_timeout=1200&_txlock=immediate"}
+	db, err := sql.Open("sqlite3", u.String())
+	if err != nil {
+		return nil, err
+	}
+	db.SetMaxOpenConns(1)
+	_, err = db.Exec(`CREATE TABLE IF NOT EXISTS runs (
+ id TEXT PRIMARY KEY, server TEXT, pane TEXT, pid INTEGER, provider TEXT,
+ path TEXT, state TEXT, changed REAL, seen REAL DEFAULT 0,
+ conversation TEXT, turn TEXT, tool TEXT, command TEXT, revision TEXT,
+ started REAL, exit_code INTEGER, dismissed INTEGER DEFAULT 0);
+CREATE TABLE IF NOT EXISTS check_inputs (
+ run_id TEXT PRIMARY KEY, initial TEXT NOT NULL, final TEXT NOT NULL)`)
+	if err != nil {
+		db.Close()
+		return nil, err
+	}
+	return &DB{db, root}, nil
+}

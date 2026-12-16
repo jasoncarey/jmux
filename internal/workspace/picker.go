@@ -1,0 +1,313 @@
+package workspace
+
+import (
+	"fmt"
+	"strings"
+	"unicode"
+	"unicode/utf8"
+
+	tea "charm.land/bubbletea/v2"
+	"github.com/jasoncarey/jmux/internal/attention"
+	"github.com/jasoncarey/jmux/internal/command"
+	"github.com/jasoncarey/jmux/internal/store"
+	"github.com/jasoncarey/jmux/internal/tmux"
+)
+
+type model struct {
+	db                                  *store.DB
+	origin                              string
+	all, filtered                       []item
+	width, height, index                int
+	query, mode, text, message, summary string
+	selected                            *item
+	preview                             string
+}
+
+func matches(q, s string) bool {
+	s = strings.ToLower(s)
+	for _, c := range strings.ToLower(q) {
+		if c == ' ' {
+			continue
+		}
+		_, rest, found := strings.Cut(s, string(c))
+		if !found {
+			return false
+		}
+		s = rest
+	}
+	return true
+}
+
+func (m *model) filter() {
+	m.filtered = nil
+	m.index = 0
+	for _, i := range m.all {
+		if matches(m.query, i.name+" "+i.branch+" "+i.badge()) {
+			m.filtered = append(m.filtered, i)
+		}
+	}
+}
+
+func (m *model) load() error {
+	s, err := attention.Read(m.db)
+	if err != nil {
+		return err
+	}
+	m.summary = s.Summary()
+	m.all, err = inventory(s, m.origin)
+	m.filter()
+	return err
+}
+
+type previewMsg struct{ path, body string }
+
+func (m *model) inspect() tea.Cmd {
+	m.preview = ""
+	if len(m.filtered) == 0 {
+		return nil
+	}
+	path := m.filtered[m.index].path
+	return func() tea.Msg {
+		status, _ := command.Output("git", "--no-optional-locks", "-C", path, "status", "--short", "--branch")
+		log, _ := command.Output("git", "-C", path, "log", "--oneline", "-3")
+		return previewMsg{path, status + "\n" + log}
+	}
+}
+
+func (m *model) Init() tea.Cmd { return m.inspect() }
+
+func back(s string) string {
+	_, n := utf8.DecodeLastRuneInString(s)
+	return s[:len(s)-n]
+}
+
+func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	switch k := msg.(type) {
+	case tea.WindowSizeMsg:
+		m.width, m.height = k.Width, k.Height
+	case previewMsg:
+		if len(m.filtered) > 0 && m.filtered[m.index].path == k.path {
+			m.preview = k.body
+		}
+	case tea.KeyPressMsg:
+		key := k.String()
+		if key == "ctrl+c" {
+			return m, tea.Quit
+		}
+		if m.mode != "" {
+			switch key {
+			case "esc":
+				m.mode, m.text = "", ""
+			case "backspace":
+				m.text = back(m.text)
+			case "enter":
+				if m.text != "" && len(m.filtered) > 0 {
+					m.selected = &m.filtered[m.index]
+					return m, tea.Quit
+				}
+			default:
+				m.text += k.Text
+			}
+			return m, nil
+		}
+		switch key {
+		case "esc":
+			return m, tea.Quit
+		case "down", "ctrl+j", "tab":
+			if m.index+1 < len(m.filtered) {
+				m.index++
+			}
+		case "up", "ctrl+k", "shift+tab":
+			m.index = max(m.index-1, 0)
+		case "enter":
+			if len(m.filtered) > 0 {
+				m.selected = &m.filtered[m.index]
+				return m, tea.Quit
+			}
+		case "ctrl+n", "ctrl+r", "ctrl+d", "ctrl+x":
+			if len(m.filtered) > 0 {
+				i := m.filtered[m.index]
+				switch key {
+				case "ctrl+n":
+					m.mode = "new"
+				case "ctrl+r":
+					if i.session != "" {
+						m.mode = "rename"
+					}
+				case "ctrl+d":
+					if i.root != "" && i.path != i.root {
+						m.mode = "remove"
+					}
+				case "ctrl+x":
+					if i.session != "" {
+						m.mode = "close"
+					}
+				}
+			}
+			return m, nil
+		case "ctrl+g":
+			if err := m.load(); err != nil {
+				m.message = err.Error()
+			}
+		case "backspace":
+			m.query = back(m.query)
+			m.filter()
+		case "ctrl+u":
+			m.query = ""
+			m.filter()
+		default:
+			if k.Text == "" {
+				return m, nil
+			}
+			m.query += k.Text
+			m.filter()
+		}
+		return m, m.inspect()
+	}
+	return m, nil
+}
+
+func clean(s string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return ' '
+		}
+		return r
+	}, s)
+}
+
+func clip(s string, width int) string {
+	chars := []rune(clean(s))
+	if len(chars) > width {
+		return string(chars[:max(0, width-1)]) + "…"
+	}
+	return string(chars)
+}
+
+func (m *model) View() tea.View {
+	width := max(12, m.width-3)
+	lines := []string{}
+	add := func(style, text string) { lines = append(lines, " \033["+style+"m"+clip(text, width)+"\033[0m") }
+	title := "JMUX   " + fmt.Sprintf("%d workspaces", len(m.filtered))
+	if m.summary != "" {
+		title += "   ·   " + m.summary
+	}
+	add("1;36", title)
+	prompt := "Search  " + m.query + "▏"
+	if m.mode != "" && len(m.filtered) > 0 {
+		i := m.filtered[m.index]
+		switch m.mode {
+		case "new":
+			prompt = "new branch in " + i.name + ": " + m.text + "▏"
+		case "rename":
+			prompt = "rename " + i.name + " to " + m.text + "▏"
+		default:
+			prompt = m.mode + " " + i.name + "? Type yes  " + m.text
+		}
+	}
+	add("1", prompt)
+	if m.message != "" {
+		add("33", m.message)
+	}
+	height := max(1, m.height/2-2)
+	start := max(0, m.index-height+1)
+	if len(m.filtered) == 0 {
+		add("2", "No matches · Ctrl-U clears the search")
+	}
+	for n := start; n < min(len(m.filtered), start+height); n++ {
+		i := m.filtered[n]
+		dot := "○"
+		if i.session != "" {
+			dot = "●"
+		}
+		style := "0"
+		if i.pending() {
+			style = "33"
+		}
+		if n == m.index {
+			style = "1;7"
+		}
+		nameWidth := min(32, width/2)
+		add(style, fmt.Sprintf("%s %-*s  %-18s %s", dot, nameWidth, clip(i.name, nameWidth), i.badge(), i.branch))
+	}
+	if len(m.filtered) > 0 {
+		i := m.filtered[m.index]
+		add("2", strings.Repeat("─", width))
+		add("36", i.path)
+		for _, r := range i.runs {
+			label := fmt.Sprintf("%s  %s  %.0fs", r.Pane, r.Detail(), max(0, store.Now()-r.Changed))
+			if r.Command != "" {
+				label += "  ·  jmux log " + r.ID[:8] + "  " + r.Command
+			}
+			add("0", label)
+		}
+		for _, line := range strings.Split(m.preview, "\n") {
+			if line != "" {
+				add("2", line)
+			}
+		}
+	}
+	lines = lines[:min(len(lines), max(1, m.height-3))]
+	add("36", "Enter jump   ^N new   ^G refresh   Esc back")
+	add("2", "^R rename   ^X close session   ^D remove worktree")
+	view := tea.NewView(strings.Join(lines, "\n"))
+	view.AltScreen = true
+	return view
+}
+
+func Pick(db *store.DB, client, origin string) error {
+	m := &model{db: db, origin: origin, width: 80, height: 24}
+	if err := m.load(); err != nil {
+		return err
+	}
+	if _, err := tea.NewProgram(m).Run(); err != nil {
+		return err
+	}
+	if m.selected == nil {
+		return nil
+	}
+	i := *m.selected
+	switch m.mode {
+	case "new":
+		return Open(i.path, m.text, client)
+	case "rename":
+		return tmux.Run("rename-session", "-t", "="+i.session+":", m.text)
+	case "close", "remove":
+		if m.text != "yes" {
+			return nil
+		}
+		current, err := tmux.Output("display-message", "-p", "-c", client, "#{session_name}")
+		if err != nil {
+			return err
+		}
+		if current == i.session {
+			return fmt.Errorf("switch away from the current session first")
+		}
+		if i.session != "" {
+			actual, err := tmux.Output("display-message", "-p", "-t", "="+i.session+":", "#{session_path}")
+			if err != nil || canonical(actual) != i.path {
+				return fmt.Errorf("session changed, refresh and retry")
+			}
+		}
+		if m.mode == "remove" {
+			if i.root == "" || i.path == i.root {
+				return fmt.Errorf("refusing to remove main checkout")
+			}
+			if err := interactive("git", "-C", i.root, "worktree", "remove", i.path); err != nil {
+				return err
+			}
+		}
+		if i.session != "" {
+			return tmux.Run("kill-session", "-t", "="+i.session+":")
+		}
+		return nil
+	}
+	if i.session == "" {
+		return Open(i.path, "", client)
+	}
+	s, err := attention.Read(db)
+	if err != nil {
+		return err
+	}
+	return s.Jump(db, client, i.session)
+}

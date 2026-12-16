@@ -1,0 +1,88 @@
+package attention
+
+import (
+	"cmp"
+	"fmt"
+	"strings"
+)
+
+type Pane struct {
+	Name, Path string
+	focused    bool
+}
+
+type Run struct {
+	ID, Pane, Provider, State, Command string
+	pid                                int
+	Changed, Seen                      float64
+}
+
+func (r Run) rank() int {
+	switch r.State {
+	case "permission", "failed", "timeout":
+		if r.Seen != 0 {
+			return 2
+		}
+		return 0
+	case "reply":
+		return 1
+	case "working", "running":
+		return 3
+	case "unconfirmed":
+		return 4
+	}
+	return 5
+}
+
+func (r Run) stamp() float64 {
+	if r.Seen != 0 {
+		return r.Seen
+	}
+	return r.Changed
+}
+
+func (r Run) Pending() bool {
+	return r.rank() < 3
+}
+
+func (r Run) Compare(other Run) int {
+	return cmp.Or(cmp.Compare(r.rank(), other.rank()), cmp.Compare(r.stamp(), other.stamp()))
+}
+
+func (r Run) Detail() string {
+	name := r.Provider
+	if name == "claude" {
+		name = "Claude"
+	} else if name == "codex" {
+		name = "Codex"
+	}
+	return name + " " + r.State
+}
+
+type Snapshot struct {
+	Panes map[string]Pane
+	Runs  []Run
+}
+
+func (s Snapshot) Summary() string {
+	actions, replies := 0, 0
+	for _, r := range s.Runs {
+		if r.State == "reply" {
+			replies++
+		} else if r.Pending() {
+			actions++
+		}
+	}
+	var parts []string
+	if actions > 0 {
+		parts = append(parts, fmt.Sprintf("%d need me", actions))
+	}
+	if replies > 0 {
+		suffix := "replies"
+		if replies == 1 {
+			suffix = "reply"
+		}
+		parts = append(parts, fmt.Sprintf("%d %s", replies, suffix))
+	}
+	return strings.Join(parts, " · ")
+}

@@ -1,0 +1,445 @@
+"""Run with python3 integration/test_jmux.py. No live tmux server, agents or network."""
+import fcntl
+import json
+import os
+from pathlib import Path
+import pty
+import select
+import sqlite3
+import statistics
+import struct
+import subprocess
+import tempfile
+import termios
+import time
+import unittest
+
+SOURCE = Path(__file__).resolve().parents[1]
+
+
+class Jmux(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory(prefix="jmux-", dir="/tmp")
+        self.addCleanup(temp.cleanup)
+        self.home = Path(temp.name).resolve()
+        self.repo = self.home / "api"
+        self.socket = str(self.home / "test.sock")
+        self.env = dict(HOME=str(self.home), PATH=f"{self.home}/bin:{SOURCE}/bin:{os.environ['PATH']}",
+                        USER=os.environ.get("USER", "test"), TERM="xterm-256color", SHELL="/bin/bash",
+                        LANG="en_US.UTF-8", GIT_CONFIG_NOSYSTEM="1")
+        pins = self.home / "pins"
+        pins.write_text(f"{self.repo}\n{self.home}/missing\n")
+        self.env["JMUX_PINS"] = str(pins)
+        (self.home / ".codex").mkdir()
+        (self.home / ".codex/hooks.json").write_text(self.cmd("jmux", "hooks", "codex"))
+        (self.home / "bin").mkdir()
+        for name in ("claude", "codex"):
+            fake = self.home / "bin" / name
+            fake.write_text('''#!/usr/bin/env python3
+import json, os, pathlib, subprocess, sys
+config = sys.argv[2] if len(sys.argv)>1 else (pathlib.Path.home()/".codex/hooks.json").read_text()
+hooks = json.loads(config)["hooks"]
+print("ready", flush=True)
+for line in sys.stdin:
+    event = json.loads(line)
+    cmd = hooks[event["hook_event_name"]][0]["hooks"][0]["command"]
+    subprocess.run(["/bin/sh","-c",cmd],input=line,text=True,check=True)
+    print("handled", flush=True)
+''')
+            fake.chmod(0o755)
+        self.cmd("git", "init", "-q", "-b", "main", str(self.repo))
+        self.cmd("git", "-C", str(self.repo), "-c", "user.name=Test", "-c",
+                 "user.email=test@example.invalid", "commit", "--allow-empty", "-qm", "initial")
+
+    def cmd(self, *args, expected=0, cwd=None):
+        proc = subprocess.run(args, cwd=cwd or self.home, env=self.env, text=True,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=15)
+        self.assertEqual(proc.returncode, expected, (args, proc.stdout, proc.stderr))
+        return proc.stdout.strip()
+
+    def tmux(self, *args):
+        return self.cmd("tmux", "-S", self.socket, *args)
+
+    def server(self):
+        self.tmux("-f", "/dev/null", "new-session", "-d", "-s", "desk", "-x", "132", "-y", "36",
+                  "-c", str(self.home), "/bin/bash --norc")
+        self.addCleanup(subprocess.run, ["tmux", "-S", self.socket, "kill-server"],
+                        env=self.env.copy(), stderr=subprocess.DEVNULL, timeout=5)
+        self.assertEqual(self.tmux("display", "-p", "#{socket_path}"), self.socket)
+        pid = self.tmux("display", "-p", "#{pid}")
+        self.env.update(TMUX=f"{self.socket},{pid},0", TMUX_PANE="%0")
+        self.tmux("set", "-g", "prefix", "C-a")
+        self.tmux("source-file", str(SOURCE / "integrations/jmux.conf"))
+        self.tmux("set", "-g", "status-interval", "1")
+
+    def attach(self, width=132):
+        child, self.fd = pty.fork()
+        if not child:
+            fcntl.ioctl(0, termios.TIOCSWINSZ, struct.pack("HHHH", 36, width, 0, 0))
+            env = self.env.copy()
+            env.pop("TMUX")
+            env.pop("TMUX_PANE")
+            os.execvpe("tmux", ["tmux", "-S", self.socket, "attach", "-t", "desk"], env)
+        self.addCleanup(os.waitpid, child, 0)
+        self.addCleanup(os.close, self.fd)
+        self.wait(lambda: self.tmux("list-clients"))
+        self.read()
+
+    def read(self):
+        data = b""
+        while select.select([self.fd], [], [], 0.01)[0]:
+            data += os.read(self.fd, 65536)
+        return data.decode(errors="replace")
+
+    def wait(self, condition):
+        until = time.monotonic()+5
+        while time.monotonic() < until:
+            if condition():
+                return
+            time.sleep(0.05)
+        if hasattr(self, "fd"):
+            print("screen tail", repr(self.read()[-900:]))
+            print("messages", self.tmux("show-messages")[:900])
+            print("clients", self.tmux("list-clients", "-F", "#{client_name} #{client_tty} #{pane_id} #{session_name}"))
+            print("list", self.cmd("jmux", "list"))
+        self.fail(f"timed out: {self.tmux('list-panes','-a')}")
+
+    def test_hook_ignores_unavailable_store(self):
+        self.env.update(JMUX_RUN="missing", JMUX_STATE_DIR=self.env["JMUX_PINS"])
+        self.assertEqual(self.cmd("jmux", "hook"), "")
+
+    def test_evidence(self):
+        self.cmd("jmux", "check", "--", "sh", "-c", "echo failure; exit 17", expected=17)
+        history = self.cmd("jmux", "log")
+        self.assertIn("exit=17", history)
+        self.assertIn("inputs unknown", history)
+        self.assertTrue(self.cmd("jmux", "log", history[:8]).endswith("failure"))
+        self.cmd("jmux", "check", "--", "echo", "ok")
+        self.assertIn("exit 0", self.cmd("jmux", "log"))
+        t = time.monotonic()
+        self.cmd("jmux", "check", "--timeout", "1", "--", "sh", "-c",
+                 "trap '' TERM; sleep 2; touch survived", expected=124)
+        self.assertLess(time.monotonic()-t, 3)
+        self.assertIn("timeout", self.cmd("jmux", "log"))
+        time.sleep(1)
+        self.assertFalse((self.home / "survived").exists())
+
+    def test_check_inputs(self):
+        folder = self.repo / "src"
+        folder.mkdir()
+        source = self.repo / "outside src"
+        source.write_text("original")
+        self.cmd("jmux", "check", "--", "true", cwd=folder)
+        history = self.cmd("jmux", "log", cwd=folder)
+        self.assertIn("inputs match", history)
+        check_id = history[:8]
+        self.assertIn("inputs unknown", self.cmd("jmux", "log", check_id, cwd=self.repo))
+        source.write_text("modified")
+        self.assertIn("inputs changed", self.cmd("jmux", "log", check_id, cwd=folder))
+        source.write_text("original")
+        self.assertIn("inputs match", self.cmd("jmux", "log", check_id, cwd=folder))
+        self.cmd("jmux", "check", "--", "sh", "-c", "echo edit > file", cwd=folder)
+        history = self.cmd("jmux", "log", cwd=folder)
+        self.assertIn("inputs changed during check", history)
+        self.assertIn("exit=0", history)
+
+    def test_legacy_check_history(self):
+        self.cmd("jmux", "check", "--", "echo", "legacy", cwd=self.repo)
+        database = self.home / ".local/state/jmux/fleet.db"
+        with sqlite3.connect(database) as db:
+            db.execute("DROP TABLE check_inputs")
+        history = self.cmd("jmux", "log", cwd=self.repo)
+        self.assertIn("inputs unknown", history)
+        self.assertTrue(self.cmd("jmux", "log", history[:8], cwd=self.repo).endswith("legacy"))
+
+    def test_inventory(self):
+        self.server()
+        for i in range(25):
+            path = self.home / f"task {i}"
+            opt = ("--detach",) if i == 0 else ("-b", f"feat/{i}")
+            self.cmd("git", "-C", str(self.repo), "worktree", "add", "-q", *opt, str(path))
+            self.tmux("new-session", "-d", "-s", f"task-{i}", "-c", str(path))
+        self.tmux("rename-session", "-t", "=task-1:", "renamed")
+        self.tmux("new-session", "-d", "-s", "api", "-c", str(self.home))
+        times = []
+        for i in range(6):
+            start = time.monotonic()
+            data = self.cmd("jmux", "list")
+            times.append(round(1000*(time.monotonic()-start)))
+        self.assertIn("s:renamed\t", data)
+        self.assertIn("w:" + str(self.repo), data)
+        self.assertIn("detached@", data)
+        self.assertEqual(len(data.splitlines()), 28)
+        print("25 worktrees, list median ms", statistics.median(times[1:]))
+        (self.home / "pins").write_text("")
+        self.assertIn("feat/24", self.cmd("jmux", "list"))
+        self.attach(95)
+        self.popup("renamed")
+
+    def popup(self, needle):
+        start = time.monotonic()
+        os.write(self.fd, b"\x01f")
+        data = ""
+        while time.monotonic() - start < 4 and needle not in data:
+            data += self.read()
+        self.assertIn(needle, data[-10000:])
+        print("popup visible within ms", round(1000*(time.monotonic()-start)))
+
+    def event(self, pane, name, **fields):
+        data = dict(hook_event_name=name, **fields)
+        data.setdefault("session_id", "test")
+        before = self.tmux("capture-pane", "-p", "-S", "-", "-t", pane).count("handled")
+        self.tmux("send-keys", "-t", pane, "-l", json.dumps(data))
+        self.tmux("send-keys", "-t", pane, "Enter")
+        self.wait(lambda: self.tmux("capture-pane", "-p", "-S", "-", "-t", pane).count("handled") > before)
+
+    def test_actions(self):
+        self.server()
+        self.tmux("new-session", "-d", "-s", "work", "-c", str(self.repo), "exec jmux run claude")
+        second = self.tmux("split-window", "-d", "-P", "-F", "#{pane_id}", "-t", "work:",
+                           "-c", str(self.repo), "exec jmux run codex")
+        first = self.tmux("display", "-p", "-t", "work:", "#{pane_id}")
+        self.attach()
+        for pane in (first, second):
+            self.wait(lambda: "ready" in self.tmux("capture-pane", "-p", "-t", pane))
+            self.event(pane, "SessionStart")
+            self.event(pane, "UserPromptSubmit", turn_id="new")
+        self.event(second, "Stop", turn_id="old")
+        self.event(first, "SubagentStop")
+        self.event(first, "Stop", agent_id="child")
+        self.assertEqual(self.cmd("jmux", "status"), "")
+        self.event(first, "Stop")
+        self.event(second, "PermissionRequest")
+        time.sleep(1.1)
+        self.assertEqual(self.cmd("jmux", "status"), "1 need me · 1 reply")
+        preview = self.cmd("jmux", "preview", "s:work").splitlines()
+        self.assertTrue(preview[0].startswith(f"{second}  Codex permission"))
+        self.assertTrue(preview[1].startswith(f"{first}  Claude reply"))
+        self.assertEqual(self.cmd("jmux", "preview", "s:desk"), "")
+        self.popup("permission")
+        os.write(self.fd, b"\r")
+        self.wait(lambda: self.tmux("list-clients", "-F", "#{pane_id}") == second)
+        self.event(second, "PostToolUse")
+        self.assertEqual(self.cmd("jmux", "status"), "1 reply")
+        os.write(self.fd, b"\x01a")
+        self.wait(lambda: self.tmux("list-clients", "-F", "#{pane_id}") == first)
+        self.event(first, "Stop")
+        self.assertEqual(self.cmd("jmux", "status"), "")
+        self.event(second, "Stop")
+        self.assertEqual(self.cmd("jmux", "status"), "1 reply")
+        self.tmux("kill-pane", "-t", second)
+        self.assertEqual(self.cmd("jmux", "status"), "")
+
+    def test_check_jump(self):
+        self.server()
+        self.attach()
+        pane = self.tmux("new-window", "-d", "-P", "-F", "#{pane_id}", "-t", "desk:",
+                         "jmux check -- sh -c 'exit 31'; exec /bin/bash --norc")
+        self.wait(lambda: self.cmd("jmux", "status") == "1 need me")
+        self.wait(lambda: "need me" in self.read())
+        os.write(self.fd, b"\x01a")
+        self.wait(lambda: self.tmux("list-clients", "-F", "#{pane_id}") == pane)
+        os.write(self.fd, b"\x01A")
+        self.wait(lambda: not self.cmd("jmux", "status"))
+        self.assertIn("exit=31", self.cmd("jmux", "log"))
+
+    def test_restart(self):
+        self.server()
+        pane = self.tmux("new-window", "-d", "-P", "-F", "#{pane_id}", "-t", "desk:",
+                         "exec jmux run claude")
+        self.wait(lambda: "ready" in self.tmux("capture-pane", "-p", "-t", pane))
+        self.event(pane, "UserPromptSubmit")
+        self.event(pane, "Stop")
+        self.assertEqual(self.cmd("jmux", "status"), "1 reply")
+        self.tmux("kill-server")
+        self.env.pop("TMUX")
+        self.env.pop("TMUX_PANE")
+        self.server()
+        restored = self.tmux("new-window", "-d", "-P", "-F", "#{pane_id}", "-t", "desk:")
+        self.assertEqual(pane, restored)
+        self.assertEqual(self.cmd("jmux", "status"), "")
+
+    def test_retry(self):
+        self.server()
+        args = ("jmux", "check", "--", "test", "-f", "fixed")
+        self.cmd(*args, expected=1)
+        self.assertEqual(self.cmd("jmux", "status"), "1 need me")
+        (self.home / "fixed").touch()
+        self.cmd(*args)
+        self.assertEqual(self.cmd("jmux", "status"), "")
+        self.assertIn("exit=1", self.cmd("jmux", "log"))
+
+    def test_new_branch_from_picker(self):
+        self.server()
+        nvim = self.home / "bin/nvim"
+        nvim.write_text("#!/bin/sh\nexit 0\n")
+        nvim.chmod(0o755)
+        self.attach()
+        self.cmd("git", "-C", str(self.repo), "remote", "add", "origin", str(self.repo))
+        self.popup("api")
+        os.write(self.fd, b"api")
+        time.sleep(0.2)
+        os.write(self.fd, b"\x0e")
+        self.wait(lambda: "new branch in api" in self.read())
+        os.write(self.fd, b"feat/example\r")
+        self.wait(lambda: self.tmux("list-clients", "-F", "#{session_name}") == "api/feat-example")
+        self.wait(lambda: "ready" in self.tmux("capture-pane", "-p", "-t", "api/feat-example:claude"))
+        self.assertIn("Claude unconfirmed", self.cmd("jmux", "list"))
+        self.cmd("jmux", "new", "feat-example", expected=1, cwd=self.repo)
+        self.assertEqual(self.cmd("git", "branch", "--show-current", cwd=self.home / "dev/wt/api/feat-example"), "feat/example")
+
+    def test_child_permission(self):
+        self.server()
+        pane = self.tmux("new-window", "-d", "-P", "-F", "#{pane_id}", "-t", "desk:",
+                         "exec jmux run claude")
+        self.wait(lambda: "ready" in self.tmux("capture-pane", "-p", "-t", pane))
+        self.event(pane, "UserPromptSubmit")
+        self.event(pane, "PermissionRequest", agent_id="child")
+        self.event(pane, "PostToolUse", tool_use_id="parent")
+        self.wait(lambda: self.cmd("jmux", "status") == "1 need me")
+        self.event(pane, "SubagentStop", agent_id="child")
+        self.assertEqual(self.cmd("jmux", "status"), "")
+
+    def test_resume_and_failure(self):
+        self.server()
+        pane = self.tmux("new-window", "-d", "-P", "-F", "#{pane_id}", "-t", "desk:",
+                         "exec jmux run claude")
+        self.wait(lambda: "ready" in self.tmux("capture-pane", "-p", "-t", pane))
+        self.event(pane, "SessionStart")
+        self.event(pane, "SessionEnd", reason="resume")
+        self.event(pane, "SessionStart", source="resume", session_id="second")
+        self.event(pane, "UserPromptSubmit", session_id="second")
+        self.event(pane, "StopFailure", session_id="second")
+        self.assertEqual(self.cmd("jmux", "status"), "1 need me")
+        self.cmd("jmux", "ack", pane)
+        self.assertIn("Claude idle", self.cmd("jmux", "list"))
+        self.event(pane, "SessionStart", source="resume", session_id="third")
+        self.event(pane, "SessionEnd", reason="resume", session_id="second")
+        self.event(pane, "UserPromptSubmit", session_id="third")
+        self.event(pane, "Stop", session_id="third")
+        self.assertEqual(self.cmd("jmux", "status"), "1 reply")
+
+    def test_interrupted_retry(self):
+        self.server()
+        args = ["jmux", "check", "--", "sh", "-c", "test -f retry || exit 19; touch ready; sleep 5"]
+        self.cmd(*args, expected=19)
+        (self.home / "retry").touch()
+        with subprocess.Popen(args, cwd=self.home, env=self.env, stdout=subprocess.DEVNULL) as proc:
+            self.wait((self.home / "ready").exists)
+            proc.terminate()
+            self.assertEqual(proc.wait(timeout=3), 130)
+        self.assertEqual(self.cmd("jmux", "status"), "1 need me")
+
+    def test_killed_runner(self):
+        args = ["jmux", "check", "--", "sh", "-c", "trap '' TERM; touch ready; sleep 1; touch survived"]
+        with subprocess.Popen(args, cwd=self.home, env=self.env, stdout=subprocess.DEVNULL) as proc:
+            self.wait((self.home / "ready").exists)
+            proc.kill()
+            proc.wait(timeout=3)
+        time.sleep(1.2)
+        self.assertFalse((self.home / "survived").exists())
+        self.assertIn("interrupted", self.cmd("jmux", "log"))
+
+    def test_busy_database(self):
+        database = self.home / ".local/state/jmux/fleet.db"
+        for code in (17, 0):
+            gate = self.home / f"finish-{code}"
+            args = ["jmux", "check", "--", "sh", "-c",
+                    f"touch ready-{code}; while ! test -f {gate.name}; do sleep 0.05; done; exit {code}"]
+            with subprocess.Popen(args, cwd=self.home, env=self.env, stdout=subprocess.PIPE,
+                                  stderr=subprocess.PIPE, text=True) as proc:
+                self.wait((self.home / f"ready-{code}").exists)
+                with sqlite3.connect(database) as db:
+                    db.execute("BEGIN IMMEDIATE")
+                    gate.touch()
+                    out, err = proc.communicate(timeout=6)
+                self.assertEqual(proc.returncode, code, (out, err))
+                self.assertIn("locked", err)
+            self.assertIn(f"exit={code}", self.cmd("jmux", "log").splitlines()[1])
+
+    def test_slow_git(self):
+        real_git = self.cmd("sh", "-c", "command -v git")
+        shim = self.home / "bin/git"
+        shim.write_text(f'#!/bin/sh\nif [ ! -e "$HOME/slow" ]; then touch "$HOME/slow"; sleep 4.2; fi\nexec "{real_git}" "$@"\n')
+        shim.chmod(0o755)
+        self.assertIn("inputs match", self.cmd("jmux", "check", "--", "true", cwd=self.repo))
+        shim.write_text("#!/bin/sh\nexec sleep 2\n")
+        self.env["JMUX_INPUT_TIMEOUT"] = "50ms"
+        proc = subprocess.run(["jmux", "check", "--", "true"], cwd=self.repo, env=self.env,
+                              capture_output=True, text=True, timeout=3, check=True)
+        self.assertIn("inputs unknown", proc.stdout)
+        self.assertIn("timed out", proc.stderr)
+
+    def test_nested_inputs(self):
+        nested = self.repo / "nested"
+        self.cmd("git", "clone", "-q", str(self.repo), str(nested))
+        for tracked in (False, True):
+            if tracked:
+                self.cmd("git", "add", "nested", cwd=self.repo)
+                self.cmd("git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                         "commit", "-qm", "link", cwd=self.repo)
+            (nested / "file").write_text("a")
+            self.cmd("jmux", "check", "--", "true", cwd=self.repo)
+            history = self.cmd("jmux", "log", cwd=self.repo)
+            self.assertIn("inputs match", history.splitlines()[1])
+            (nested / "file").write_text("b")
+            self.assertIn("inputs changed", self.cmd("jmux", "log", history[:8], cwd=self.repo))
+
+    def test_bare_and_colliding_sessions(self):
+        self.server()
+        self.attach()
+        nvim = self.home / "bin/nvim"
+        nvim.write_text("#!/bin/sh\nexit 0\n")
+        nvim.chmod(0o755)
+        bare = self.home / "api.git"
+        self.cmd("git", "clone", "--bare", "-q", str(self.repo), str(bare))
+        linked = self.home / "linked"
+        self.cmd("git", "worktree", "add", "--detach", "-q", str(linked), cwd=bare)
+        self.cmd("jmux", "new", "issue", cwd=linked)
+        self.assertTrue((self.home / "dev/wt/api.git/issue/.git").exists())
+        self.tmux("new-session", "-d", "-s", "api/issue", "-c", str(self.home))
+        self.cmd("git", "remote", "add", "origin", str(self.repo), cwd=self.repo)
+        self.cmd("jmux", "new", "issue", cwd=self.repo)
+        self.assertEqual(self.tmux("list-clients", "-F", "#{session_path}"), str(self.home / "dev/wt/api/issue"))
+        self.assertEqual(self.tmux("display", "-p", "-t", "=api/issue:", "#{session_path}"), str(self.home))
+
+        other = self.home / "other/api"
+        self.cmd("git", "clone", "-q", str(self.repo), str(other))
+        self.cmd("jmux", "new", "issue", cwd=other)
+        second = self.tmux("list-clients", "-F", "#{session_path}")
+        self.assertNotEqual(second, str(self.home / "dev/wt/api/issue"))
+        self.assertEqual(self.cmd("git", "rev-parse", "--git-common-dir", cwd=second), str(other / ".git"))
+
+    def test_picker_error_stays_visible(self):
+        self.server()
+        self.attach()
+        self.popup("api")
+        os.write(self.fd, b"api")
+        time.sleep(0.2)
+        os.write(self.fd, b"\x0e")
+        self.wait(lambda: "new branch in api" in self.read())
+        os.write(self.fd, b"bad..branch\r")
+        self.wait(lambda: "jmux: git:" in self.read())
+        time.sleep(0.3)
+        os.write(self.fd, b"hidden")
+        time.sleep(0.1)
+        self.assertNotIn("hidden", self.tmux("capture-pane", "-p", "-t", "desk:"))
+        os.write(self.fd, b"\x03")
+        time.sleep(0.2)
+        os.write(self.fd, b"visible")
+        self.wait(lambda: "visible" in self.tmux("capture-pane", "-p", "-t", "desk:"))
+
+    def test_agent_end(self):
+        self.server()
+        pane = self.tmux("new-window", "-d", "-P", "-F", "#{pane_id}", "-t", "desk:",
+                         "exec jmux run codex")
+        self.wait(lambda: "ready" in self.tmux("capture-pane", "-p", "-t", pane))
+        self.event(pane, "UserPromptSubmit")
+        self.event(pane, "Stop")
+        self.assertEqual(self.cmd("jmux", "status"), "1 reply")
+        self.event(pane, "SessionEnd")
+        self.assertEqual(self.cmd("jmux", "status"), "")
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)
