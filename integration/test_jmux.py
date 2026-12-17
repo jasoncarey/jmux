@@ -733,6 +733,26 @@ print('{"findings":[]}')"""
                  "commit", "-qm", "public change", cwd=self.repo)
         self.assertNotIn("needle", self.cmd("jmux", "prepare", "pr", "HEAD^", cwd=self.repo))
 
+    def test_transcript_survives_unavailable_review_pane(self):
+        self.server()
+        subprocess.run(["jmux", "task", "new", "API-42", "--stdin"], input="private ticket",
+                       cwd=self.repo, env=self.env, text=True, capture_output=True, check=True, timeout=5)
+        transcript = self.home / ".codex/sessions/review.jsonl"
+        transcript.parent.mkdir()
+        transcript.write_text('{"reply":"private review"}\n')
+        pane = self.tmux("new-window", "-d", "-P", "-F", "#{pane_id}", "-t", "desk:",
+                         "-c", str(self.repo), "-e", f"JMUX_PREVIEW_BIN={SOURCE}/bin/jmux",
+                         'export TMUX="$HOME/missing.sock,1,0"; exec jmux run --task API-42 codex')
+        self.wait_ready(pane)
+        self.event(pane, "UserPromptSubmit")
+        self.event(pane, "Stop", transcript_path=str(transcript), last_assistant_message="private review")
+        self.assertTrue(self.cmd("jmux", "transcript", "search", "private review", "API-42", cwd=self.repo))
+        log = (self.home / ".local/state/jmux/events.jsonl").read_text()
+        events = [json.loads(line) for line in log.splitlines()]
+        self.assertTrue(any(e["msg"] == "hook.review_reply" and e["level"] == "ERROR"
+                            and e["event"] == "Stop" for e in events))
+        self.assertNotIn("private review", log)
+
     def test_shared_transcript(self):
         self.server()
         subprocess.run(["jmux", "task", "new", "API-42", "--stdin"], input="private ticket",

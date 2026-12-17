@@ -113,17 +113,17 @@ func Hook(db *store.DB, id string, in io.Reader) error {
 	}
 
 	diagnostic.Record("hook.accepted", time.Time{}, nil, "event", e.Name)
-	if os.Getenv("JMUX_PREVIEW_BIN") != "" {
-		if err := reviewReply(id, e); err != nil {
-			return err
+	var path string
+	if archive.Task != "" && e.capturesTranscript() && json.Unmarshal(e.Transcript, &path) == nil {
+		if err := archive.Capture(db, provider, e.Session, path); err != nil {
+			fmt.Fprintf(os.Stderr, "jmux: transcript: %q\n", err.Error())
 		}
 	}
-	var path string
-	if archive.Task == "" || !e.capturesTranscript() || json.Unmarshal(e.Transcript, &path) != nil {
-		return nil
-	}
-	if err := archive.Capture(db, provider, e.Session, path); err != nil {
-		fmt.Fprintf(os.Stderr, "jmux: transcript: %q\n", err.Error())
+	if os.Getenv("JMUX_PREVIEW_BIN") != "" {
+		start := time.Now()
+		if err := reviewReply(id, e); err != nil {
+			diagnostic.Record("hook.review_reply", start, err, "event", e.Name)
+		}
 	}
 	return nil
 }
