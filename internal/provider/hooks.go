@@ -74,94 +74,106 @@ func Hook(db *store.DB, id string, in io.Reader) error {
 		return err
 	}
 	defer tx.Rollback()
-	var state, session, turn, tool, provider string
+	var current turnState
+	var session, provider string
 	var archive transcript.Link
 	err = tx.QueryRow(`SELECT state,ifnull(conversation,''),ifnull(turn,''),ifnull(tool,''),
  ifnull(provider,''),ifnull(a.path,''),ifnull(a.task,'')
  FROM runs LEFT JOIN transcript_runs a ON a.run_id=runs.id
- WHERE id=? AND command IS NULL`, id).Scan(&state, &session, &turn, &tool, &provider, &archive.Path, &archive.Task)
+ WHERE id=? AND command IS NULL`, id).Scan(&current.state, &session, &current.turn, &current.tool, &provider, &archive.Path, &archive.Task)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}
 	if err != nil {
 		return err
 	}
-	replacement := e.Name == "SessionStart" && (e.Source == "clear" || e.Source == "resume")
-	if session != "" && e.Session != session && !replacement {
+	if session != "" && e.Session != session && !e.replacesSession() {
 		return nil
 	}
-	commit := func() error {
-		if err := tx.Commit(); err != nil {
-			return err
-		}
-		var path string
-		if archive.Task == "" || !e.capturesTranscript() || json.Unmarshal(e.Transcript, &path) != nil {
+
+	if e.Name == "SessionEnd" && e.Reason != "clear" && e.Reason != "resume" {
+		_, err = tx.Exec("DELETE FROM runs WHERE id=?", id)
+	} else {
+		next, ok := e.transition(current)
+		if !ok {
 			return nil
 		}
-		if err := archive.Capture(db, provider, e.Session, path); err != nil {
-			fmt.Fprintf(os.Stderr, "jmux: transcript: %q\n", err.Error())
-		}
-		return nil
+		_, err = tx.Exec("UPDATE runs SET state=?,changed=?,seen=0,conversation=?,turn=?,tool=? WHERE id=?",
+			next.state, store.Now(), e.Session, next.turn, next.tool, id)
 	}
-	switch e.Name {
-	case "SessionStart":
-		if state != "unconfirmed" && !replacement {
-			return nil
-		}
-		state = "idle"
-	case "UserPromptSubmit":
-		if e.Turn != "" && e.Turn == turn {
-			return nil
-		}
-		state = "working"
-	case "SessionEnd":
-		if e.Reason != "clear" && e.Reason != "resume" {
-			if _, err = tx.Exec("DELETE FROM runs WHERE id=?", id); err != nil {
-				return err
-			}
-			return commit()
-		}
-		state = "unconfirmed"
-		e.Turn = ""
-	default:
-		if state != "working" && state != "permission" {
-			return nil
-		}
-		if turn != "" && e.Turn != "" && turn != e.Turn {
-			return nil
-		}
-		if e.Turn == "" {
-			e.Turn = turn
-		}
-		switch e.Name {
-		case "PermissionRequest", "PostToolUse", "PostToolUseFailure", "SubagentStop":
-			if state != "permission" {
-				tool = ""
-			}
-			next, changed := e.updatePermissions(tool)
-			if !changed {
-				return nil
-			}
-			e.Tool = next
-			state = "working"
-			if next != "" {
-				state = "permission"
-			}
-		case "Stop":
-			state = "reply"
-		case "StopFailure":
-			state = "failed"
-		case "Interrupt":
-			state = "interrupted"
-		default:
-			return nil
-		}
-	}
-	_, err = tx.Exec("UPDATE runs SET state=?,changed=?,seen=0,conversation=?,turn=?,tool=? WHERE id=?", state, store.Now(), e.Session, e.Turn, e.Tool, id)
 	if err != nil {
 		return err
 	}
-	return commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+
+	var path string
+	if archive.Task == "" || !e.capturesTranscript() || json.Unmarshal(e.Transcript, &path) != nil {
+		return nil
+	}
+	if err := archive.Capture(db, provider, e.Session, path); err != nil {
+		fmt.Fprintf(os.Stderr, "jmux: transcript: %q\n", err.Error())
+	}
+	return nil
+}
+
+func (e event) replacesSession() bool {
+	return e.Name == "SessionStart" && (e.Source == "clear" || e.Source == "resume")
+}
+
+type turnState struct {
+	state, turn, tool string
+}
+
+func (e event) transition(current turnState) (turnState, bool) {
+	next := turnState{turn: e.Turn, tool: e.Tool}
+	switch e.Name {
+	case "SessionStart":
+		next.state = "idle"
+		return next, current.state == "unconfirmed" || e.replacesSession()
+	case "UserPromptSubmit":
+		next.state = "working"
+		return next, e.Turn == "" || e.Turn != current.turn
+	case "SessionEnd":
+		next.state = "unconfirmed"
+		next.turn = ""
+		return next, true
+	}
+
+	if current.state != "working" && current.state != "permission" {
+		return current, false
+	}
+	if current.turn != "" && e.Turn != "" && current.turn != e.Turn {
+		return current, false
+	}
+	if next.turn == "" {
+		next.turn = current.turn
+	}
+	switch e.Name {
+	case "PermissionRequest", "PostToolUse", "PostToolUseFailure", "SubagentStop":
+		if current.state != "permission" {
+			current.tool = ""
+		}
+		pending, changed := e.updatePermissions(current.tool)
+		if !changed {
+			return current, false
+		}
+		next.tool = pending
+		next.state = "working"
+		if pending != "" {
+			next.state = "permission"
+		}
+	case "Stop":
+		next.state = "reply"
+	case "StopFailure":
+		next.state = "failed"
+	case "Interrupt":
+		next.state = "interrupted"
+	default:
+		return current, false
+	}
+	return next, true
 }
 
 func HookConfig(provider string) string {
@@ -169,9 +181,14 @@ func HookConfig(provider string) string {
 	if provider == "claude" {
 		events = append(events, "StopFailure", "PostToolUseFailure")
 	}
+	command := map[string]any{
+		"type": "command", "timeout": 2,
+		"command": `test -z "$JMUX_RUN" || "$JMUX_BIN" hook`,
+	}
+	group := map[string]any{"hooks": []any{command}}
 	hooks := map[string]any{}
 	for _, name := range events {
-		hooks[name] = []any{map[string]any{"hooks": []any{map[string]any{"type": "command", "timeout": 2, "command": `test -z "$JMUX_RUN" || "$JMUX_BIN" hook`}}}}
+		hooks[name] = []any{group}
 	}
 	b, _ := json.MarshalIndent(map[string]any{"hooks": hooks}, "", "  ")
 	return string(b)

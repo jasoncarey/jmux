@@ -76,29 +76,32 @@ const target = "(verify|validate|check|test|tests|integration|lint|typecheck|ci|
 var recipe = regexp.MustCompile("^(make " + target + "|go (test|vet)( [a-zA-Z0-9_./=-]+)*|cargo (test|check|clippy)|pytest|(npm|pnpm|yarn) (run )?" + target + ")$")
 var blockHeader = regexp.MustCompile(`^[|>][-+0-9]*([ \t]+#.*)?$`)
 
-func (d *discovery) read(root *os.Root, name string, reader *bufio.Reader) error {
+func openSource(root *os.Root, name string) (*os.File, error) {
 	path := name
 	if target, err := root.Readlink(name); err == nil && filepath.IsAbs(target) {
 		path, err = filepath.Rel(root.Name(), target)
 		if err != nil || !filepath.IsLocal(path) {
-			return errors.New("link points outside the worktree")
+			return nil, errors.New("link points outside the worktree")
 		}
 	}
 	info, err := root.Stat(path)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if !info.Mode().IsRegular() {
-		return errors.New("expected a regular file")
+		return nil, errors.New("expected a regular file")
 	}
-	f, err := root.Open(path)
+	return root.Open(path)
+}
+
+func (d *discovery) read(root *os.Root, name string, reader *bufio.Reader) error {
+	f, err := openSource(root, name)
 	if err != nil {
 		return err
 	}
 	defer f.Close()
-	ext := filepath.Ext(name)
 	parse := d.makeTargets
-	switch ext {
+	switch filepath.Ext(name) {
 	case ".md":
 		d.instructions = append(d.instructions, name)
 		parse = d.markdown()

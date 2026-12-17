@@ -57,10 +57,11 @@ func (l Link) checkStorage(db *store.DB) error {
 		if os.SameFile(worktree, info) {
 			return errors.New("archive storage must be outside the worktree")
 		}
-		if filepath.Dir(parent) == parent {
+		next := filepath.Dir(parent)
+		if next == parent {
 			break
 		}
-		parent = filepath.Dir(parent)
+		parent = next
 		info, err = os.Stat(parent)
 		if err != nil {
 			return err
@@ -130,6 +131,10 @@ func read(provider, path string) ([]byte, error) {
 		return nil, err
 	}
 	defer f.Close()
+	return readJSONL(f)
+}
+
+func readJSONL(f *os.File) ([]byte, error) {
 	info, err := f.Stat()
 	if err != nil {
 		return nil, err

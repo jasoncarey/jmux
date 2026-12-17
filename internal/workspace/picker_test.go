@@ -32,3 +32,36 @@ func TestInvalidName(t *testing.T) {
 		t.Fatal("replacement rune skipped the following character")
 	}
 }
+
+func TestPickerActions(t *testing.T) {
+	main := item{path: "/repo", root: "/repo"}
+	linked := item{path: "/topic", root: "/repo"}
+	session := item{path: "/repo", root: "/repo", session: "api"}
+	for _, test := range []struct {
+		row  item
+		key  rune
+		mode string
+	}{
+		{main, 'd', ""}, {linked, 'd', "remove"}, {session, 'd', ""},
+		{main, 'r', ""}, {session, 'r', "rename"},
+		{linked, 'x', ""}, {session, 'x', "close"},
+	} {
+		m := model{filtered: []item{test.row}}
+		m.Update(tea.KeyPressMsg{Code: test.key, Mod: tea.ModCtrl})
+		if m.mode != test.mode {
+			t.Fatalf("ctrl+%c on %+v: got %q, want %q", test.key, test.row, m.mode, test.mode)
+		}
+		if m.mode == "" {
+			continue
+		}
+		m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+		if m.selected != nil {
+			t.Fatal("empty input accepted")
+		}
+		m.Update(tea.KeyPressMsg{Code: 'y', Text: "y"})
+		m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+		if m.selected != &m.filtered[0] || m.text != "y" {
+			t.Fatal("lost selection or input")
+		}
+	}
+}

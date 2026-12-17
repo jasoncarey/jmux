@@ -52,7 +52,7 @@ func canonical(path string) string {
 	return path
 }
 
-func inventory(s attention.Snapshot, origin string) ([]item, error) {
+func pinnedPaths() ([]string, error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return nil, err
@@ -74,6 +74,14 @@ func inventory(s attention.Snapshot, origin string) ([]item, error) {
 			paths = append(paths, canonical(path))
 		}
 	}
+	return paths, nil
+}
+
+func inventory(s attention.Snapshot, origin string) ([]item, error) {
+	paths, err := pinnedPaths()
+	if err != nil {
+		return nil, err
+	}
 	sessions := map[string]string{}
 	for _, p := range s.Panes {
 		sessions[p.Name] = canonical(p.Path)
@@ -82,6 +90,32 @@ func inventory(s attention.Snapshot, origin string) ([]item, error) {
 		paths = append(paths, path)
 	}
 	paths = append(paths, canonical(origin))
+	trees := worktrees(paths)
+	runs := map[string][]attention.Run{}
+	for _, r := range s.Runs {
+		name := s.Panes[r.Pane].Name
+		runs[name] = append(runs[name], r)
+	}
+	var items []item
+	for name, path := range sessions {
+		t := trees[path]
+		t.name = name
+		t.session = name
+		t.path = path
+		t.runs = runs[name]
+		items = append(items, t)
+	}
+	for _, path := range sessions {
+		delete(trees, path)
+	}
+	for _, t := range trees {
+		items = append(items, t)
+	}
+	slices.SortFunc(items, compareItems)
+	return items, nil
+}
+
+func worktrees(paths []string) map[string]item {
 	trees := map[string]item{}
 	seen := map[string]bool{}
 	for _, path := range paths {
@@ -114,37 +148,21 @@ func inventory(s attention.Snapshot, origin string) ([]item, error) {
 			if _, err := os.Stat(wt); err != nil {
 				continue
 			}
-			name := filepath.Base(root)
-			if wt != root {
-				name += "/" + filepath.Base(wt)
-			}
 			branch := strings.TrimPrefix(fields["branch"], "refs/heads/")
 			if branch == "" {
 				sha := fields["HEAD"]
 				branch = "detached@" + sha[:min(len(sha), 7)]
 			}
-			trees[wt] = item{name: name, path: wt, root: root, branch: branch}
+			trees[wt] = item{name: treeName(root, wt), path: wt, root: root, branch: branch}
 		}
 	}
-	var items []item
-	for name, path := range sessions {
-		t := trees[path]
-		t.name = name
-		t.session = name
-		t.path = path
-		for _, r := range s.Runs {
-			if s.Panes[r.Pane].Name == name {
-				t.runs = append(t.runs, r)
-			}
-		}
-		items = append(items, t)
+	return trees
+}
+
+func treeName(root, path string) string {
+	name := filepath.Base(root)
+	if path != root {
+		name += "/" + filepath.Base(path)
 	}
-	for _, path := range sessions {
-		delete(trees, path)
-	}
-	for _, t := range trees {
-		items = append(items, t)
-	}
-	slices.SortFunc(items, compareItems)
-	return items, nil
+	return name
 }

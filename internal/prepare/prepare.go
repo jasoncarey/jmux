@@ -32,38 +32,9 @@ func Run(db *store.DB, args []string) (int, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
-	diff := []string{"diff", "--name-only", "-z", "--no-renames", "--no-ext-diff", "--no-textconv"}
-	var commits string
-	if base == "" {
-		diff = append(diff, "--cached")
-	} else {
-		revs, err := repo.Resolve(ctx, root, base, "HEAD")
-		if err != nil {
-			return 1, err
-		}
-		diff = append(diff, revs.MergeBase, revs.Head)
-		commits, err = repo.Git(ctx, root, "log", "--format=%h %s", "--no-show-signature", revs.Base+".."+revs.Head, "--")
-		if err != nil {
-			return 1, err
-		}
-	}
-	paths, err := repo.Git(ctx, root, append(diff, "--")...)
+	selected, err := selectedChanges(ctx, root, base)
 	if err != nil {
 		return 1, err
-	}
-	if paths == "" {
-		return 1, errors.New("no changes in the selected diff")
-	}
-	status, err := repo.Git(ctx, root, "status", "--porcelain=v1", "--no-renames", "-z", "--untracked-files=normal", "--ignore-submodules=none")
-	if err != nil {
-		return 1, err
-	}
-	extra := false
-	for entry := range strings.SplitSeq(status, "\x00") {
-		if len(entry) >= 2 && (base != "" || entry[1] != ' ') {
-			extra = true
-			break
-		}
 	}
 	report, err := inspect.Read(db, root)
 	if err != nil {
@@ -81,13 +52,13 @@ func Run(db *store.DB, args []string) (int, error) {
 		prefix = ""
 		fmt.Println("## Summary")
 		fmt.Printf("\n<!-- Explain the change and its impact. -->\n\n## Commits against %q\n\n", base)
-		for line := range strings.SplitSeq(commits, "\n") {
+		for line := range strings.SplitSeq(selected.commits, "\n") {
 			fmt.Printf("- %q\n", line)
 		}
 		fmt.Print("\n## Changed files\n\n")
 	}
 	advisory := false
-	for path := range strings.SplitSeq(strings.TrimSuffix(paths, "\x00"), "\x00") {
+	for path := range strings.SplitSeq(strings.TrimSuffix(selected.paths, "\x00"), "\x00") {
 		fmt.Printf("%s- %q\n", prefix, path)
 		advisory = advisory || migration.MatchString(path)
 	}
@@ -95,7 +66,7 @@ func Run(db *store.DB, args []string) (int, error) {
 		fmt.Printf("\n%sMigration advisory — review rollout order, compatibility and rollback.\n", prefix)
 	}
 	fmt.Printf("\n%sVerification evidence for the whole checkout only\n", prefix)
-	if extra {
+	if selected.extra {
 		fmt.Printf("%sThe checkout includes changes outside the selected diff.\n", prefix)
 	}
 	fmt.Printf("%sConfirm coverage of the selected changes before sharing.\n", prefix)
@@ -106,4 +77,46 @@ func Run(db *store.DB, args []string) (int, error) {
 		fmt.Printf("%s- %s · %s\n", prefix, c.Command, c.Status)
 	}
 	return 0, nil
+}
+
+type changes struct {
+	commits, paths string
+	extra          bool
+}
+
+func selectedChanges(ctx context.Context, root, base string) (changes, error) {
+	diff := []string{"diff", "--name-only", "-z", "--no-renames", "--no-ext-diff", "--no-textconv"}
+	var selected changes
+	if base == "" {
+		diff = append(diff, "--cached")
+	} else {
+		revs, err := repo.Resolve(ctx, root, base, "HEAD")
+		if err != nil {
+			return selected, err
+		}
+		diff = append(diff, revs.MergeBase, revs.Head)
+		selected.commits, err = repo.Git(ctx, root, "log", "--format=%h %s", "--no-show-signature", revs.Base+".."+revs.Head, "--")
+		if err != nil {
+			return selected, err
+		}
+	}
+	paths, err := repo.Git(ctx, root, append(diff, "--")...)
+	if err != nil {
+		return selected, err
+	}
+	if paths == "" {
+		return selected, errors.New("no changes in the selected diff")
+	}
+	status, err := repo.Git(ctx, root, "status", "--porcelain=v1", "--no-renames", "-z", "--untracked-files=normal", "--ignore-submodules=none")
+	if err != nil {
+		return selected, err
+	}
+	selected.paths = paths
+	for entry := range strings.SplitSeq(status, "\x00") {
+		if len(entry) >= 2 && (base != "" || entry[1] != ' ') {
+			selected.extra = true
+			break
+		}
+	}
+	return selected, nil
 }

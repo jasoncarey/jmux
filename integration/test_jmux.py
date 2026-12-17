@@ -1,4 +1,5 @@
 """Run with python3 integration/test_jmux.py. No live tmux server, agents or network."""
+from concurrent.futures import ThreadPoolExecutor
 import fcntl
 import json
 import os
@@ -706,6 +707,38 @@ print('{"findings":[]}')"""
         self.cmd("git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
                  "commit", "-qm", "public change", cwd=self.repo)
         self.assertNotIn("needle", self.cmd("jmux", "prepare", "pr", "HEAD^", cwd=self.repo))
+
+    def test_shared_transcript(self):
+        self.server()
+        subprocess.run(["jmux", "task", "new", "API-42", "--stdin"], input="private ticket",
+                       cwd=self.repo, env=self.env, text=True, capture_output=True, check=True, timeout=5)
+        sessions = self.home / ".codex/sessions"
+        sessions.mkdir()
+        short, long = sessions / "short.jsonl", sessions / "long.jsonl"
+        short.write_text('{"prompt":"hello"}\n')
+        long.write_text(short.read_text() + '{"reply":"more"}\n')
+        panes = []
+        for _ in range(2):
+            pane = self.tmux("new-window", "-d", "-P", "-F", "#{pane_id}", "-t", "desk:",
+                             "-c", str(self.repo), "exec jmux run --task API-42 codex")
+            self.wait(lambda: "ready" in self.tmux("capture-pane", "-p", "-t", pane))
+            self.event(pane, "SessionStart", source="resume", session_id="shared")
+            self.event(pane, "UserPromptSubmit", session_id="shared")
+            panes.append(pane)
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            stops = [pool.submit(self.event, pane, "Stop", session_id="shared", transcript_path=str(path))
+                     for pane, path in zip(panes, (short, long))]
+            for stop in stops:
+                stop.result()
+        self.assertEqual(self.cmd("jmux", "status"), "2 replies")
+        self.event(panes[0], "SessionEnd", session_id="shared", transcript_path=str(short))
+        self.tmux("kill-pane", "-t", panes[0])
+        self.assertEqual(self.cmd("jmux", "status"), "1 reply")
+        rows = self.cmd("jmux", "transcript", "list", "API-42", cwd=self.repo).splitlines()
+        self.assertEqual(len(rows), 1)
+        ident = rows[0].split()[0]
+        self.assertEqual(self.cmd("jmux", "transcript", "show", ident, cwd=self.repo), long.read_text().strip())
 
     def test_actions(self):
         self.server()

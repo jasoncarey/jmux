@@ -59,14 +59,22 @@ func (m *model) load() error {
 	return err
 }
 
+func (m *model) current() *item {
+	if len(m.filtered) == 0 {
+		return nil
+	}
+	return &m.filtered[m.index]
+}
+
 type previewMsg struct{ path, body string }
 
 func (m *model) inspect() tea.Cmd {
 	m.preview = ""
-	if len(m.filtered) == 0 {
+	i := m.current()
+	if i == nil {
 		return nil
 	}
-	path := m.filtered[m.index].path
+	path := i.path
 	return func() tea.Msg {
 		status, _ := command.Output("git", "--no-optional-locks", "-C", path, "status", "--short", "--branch")
 		log, _ := command.Output("git", "-C", path, "log", "--oneline", "-3")
@@ -86,85 +94,96 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.WindowSizeMsg:
 		m.width, m.height = k.Width, k.Height
 	case previewMsg:
-		if len(m.filtered) > 0 && m.filtered[m.index].path == k.path {
+		if i := m.current(); i != nil && i.path == k.path {
 			m.preview = k.body
 		}
 	case tea.KeyPressMsg:
-		key := k.String()
-		if key == "ctrl+c" {
+		if k.String() == "ctrl+c" {
 			return m, tea.Quit
 		}
 		if m.mode != "" {
-			switch key {
-			case "esc":
-				m.mode, m.text = "", ""
-			case "backspace":
-				m.text = back(m.text)
-			case "enter":
-				if m.text != "" && len(m.filtered) > 0 {
-					m.selected = &m.filtered[m.index]
-					return m, tea.Quit
-				}
-			default:
-				m.text += k.Text
-			}
-			return m, nil
+			return m, m.editPrompt(k)
 		}
-		switch key {
-		case "esc":
-			return m, tea.Quit
-		case "down", "ctrl+j", "tab":
-			if m.index+1 < len(m.filtered) {
-				m.index++
-			}
-		case "up", "ctrl+k", "shift+tab":
-			m.index = max(m.index-1, 0)
-		case "enter":
-			if len(m.filtered) > 0 {
-				m.selected = &m.filtered[m.index]
-				return m, tea.Quit
-			}
-		case "ctrl+n", "ctrl+r", "ctrl+d", "ctrl+x":
-			if len(m.filtered) > 0 {
-				i := m.filtered[m.index]
-				switch key {
-				case "ctrl+n":
-					m.mode = "new"
-				case "ctrl+r":
-					if i.session != "" {
-						m.mode = "rename"
-					}
-				case "ctrl+d":
-					if i.root != "" && i.path != i.root {
-						m.mode = "remove"
-					}
-				case "ctrl+x":
-					if i.session != "" {
-						m.mode = "close"
-					}
-				}
-			}
-			return m, nil
-		case "ctrl+g":
-			if err := m.load(); err != nil {
-				m.message = err.Error()
-			}
-		case "backspace":
-			m.query = back(m.query)
-			m.filter()
-		case "ctrl+u":
-			m.query = ""
-			m.filter()
-		default:
-			if k.Text == "" {
-				return m, nil
-			}
-			m.query += k.Text
-			m.filter()
-		}
-		return m, m.inspect()
+		return m, m.search(k)
 	}
 	return m, nil
+}
+
+func (m *model) editPrompt(k tea.KeyPressMsg) tea.Cmd {
+	switch k.String() {
+	case "esc":
+		m.mode, m.text = "", ""
+	case "backspace":
+		m.text = back(m.text)
+	case "enter":
+		if i := m.current(); m.text != "" && i != nil {
+			m.selected = i
+			return tea.Quit
+		}
+	default:
+		m.text += k.Text
+	}
+	return nil
+}
+
+func (i item) linked() bool {
+	return i.root != "" && i.path != i.root
+}
+
+func (m *model) search(k tea.KeyPressMsg) tea.Cmd {
+	i := m.current()
+	switch k.String() {
+	case "esc":
+		return tea.Quit
+	case "down", "ctrl+j", "tab":
+		if m.index+1 < len(m.filtered) {
+			m.index++
+		}
+	case "up", "ctrl+k", "shift+tab":
+		m.index = max(m.index-1, 0)
+	case "enter":
+		if i != nil {
+			m.selected = i
+			return tea.Quit
+		}
+	case "ctrl+n":
+		if i != nil {
+			m.mode = "new"
+		}
+		return nil
+	case "ctrl+r":
+		if i != nil && i.session != "" {
+			m.mode = "rename"
+		}
+		return nil
+	case "ctrl+d":
+		if i != nil && i.linked() {
+			m.mode = "remove"
+		}
+		return nil
+	case "ctrl+x":
+		if i != nil && i.session != "" {
+			m.mode = "close"
+		}
+		return nil
+	case "ctrl+g":
+		if err := m.load(); err != nil {
+			m.message = err.Error()
+		}
+	case "backspace":
+		m.query = back(m.query)
+		m.filter()
+	case "ctrl+u":
+		m.query = ""
+		m.filter()
+	default:
+		if k.Text == "" {
+			return nil
+		}
+		m.query += k.Text
+		m.filter()
+	}
+	return m.inspect()
 }
 
 func clean(s string) string {
@@ -184,6 +203,21 @@ func clip(s string, width int) string {
 	return string(chars)
 }
 
+func (m *model) prompt() string {
+	i := m.current()
+	if i == nil || m.mode == "" {
+		return "Search  " + m.query + "▏"
+	}
+	switch m.mode {
+	case "new":
+		return "new branch in " + i.name + ": " + m.text + "▏"
+	case "rename":
+		return "rename " + i.name + " to " + m.text + "▏"
+	default:
+		return m.mode + " " + i.name + "? Type yes  " + m.text
+	}
+}
+
 func (m *model) View() tea.View {
 	width := max(12, m.width-3)
 	lines := []string{}
@@ -193,19 +227,7 @@ func (m *model) View() tea.View {
 		title += "   ·   " + m.summary
 	}
 	add("1;36", title)
-	prompt := "Search  " + m.query + "▏"
-	if m.mode != "" && len(m.filtered) > 0 {
-		i := m.filtered[m.index]
-		switch m.mode {
-		case "new":
-			prompt = "new branch in " + i.name + ": " + m.text + "▏"
-		case "rename":
-			prompt = "rename " + i.name + " to " + m.text + "▏"
-		default:
-			prompt = m.mode + " " + i.name + "? Type yes  " + m.text
-		}
-	}
-	add("1", prompt)
+	add("1", m.prompt())
 	if m.message != "" {
 		add("33", m.message)
 	}
@@ -230,8 +252,7 @@ func (m *model) View() tea.View {
 		nameWidth := min(32, width/2)
 		add(style, fmt.Sprintf("%s %-*s  %-18s %s", dot, nameWidth, clip(i.name, nameWidth), i.badge(), i.branch))
 	}
-	if len(m.filtered) > 0 {
-		i := m.filtered[m.index]
+	if i := m.current(); i != nil {
 		add("2", strings.Repeat("─", width))
 		add("36", i.path)
 		for _, r := range i.runs {
@@ -290,10 +311,10 @@ func Pick(db *store.DB, client, origin string) error {
 			}
 		}
 		if m.mode == "remove" {
-			if i.root == "" || i.path == i.root {
+			if !i.linked() {
 				return fmt.Errorf("refusing to remove main checkout")
 			}
-			if err := interactive("git", "-C", i.root, "worktree", "remove", i.path); err != nil {
+			if err := command.Interactive("git", "-C", i.root, "worktree", "remove", i.path); err != nil {
 				return err
 			}
 		}

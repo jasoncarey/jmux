@@ -25,23 +25,11 @@ func Read(db *store.DB) (Snapshot, error) {
 		server = f[0]
 		s.Panes[f[1]] = Pane{f[6], f[7], f[3] != "0" && f[4] == "1" && f[5] == "1"}
 	}
-	rows, err := db.Query(`SELECT id,pane,provider,pid,state,changed,seen,ifnull(command,'') FROM runs WHERE server=? AND dismissed=0`, server)
+	runs, err := serverRuns(db, server)
 	if err != nil {
 		return s, err
 	}
-	defer rows.Close()
-	var all []Run
-	for rows.Next() {
-		var r Run
-		if err = rows.Scan(&r.ID, &r.Pane, &r.Provider, &r.pid, &r.State, &r.Changed, &r.Seen, &r.Command); err != nil {
-			return s, err
-		}
-		all = append(all, r)
-	}
-	if err = rows.Err(); err != nil {
-		return s, err
-	}
-	for _, r := range all {
+	for _, r := range runs {
 		p, ok := s.Panes[r.Pane]
 		if r.Command == "" && (!ok || syscall.Kill(r.pid, 0) == syscall.ESRCH) {
 			if _, err = db.Exec("DELETE FROM runs WHERE id=? AND changed=?", r.ID, r.Changed); err != nil {
@@ -71,4 +59,21 @@ func Read(db *store.DB) (Snapshot, error) {
 	}
 	slices.SortStableFunc(s.Runs, Run.Compare)
 	return s, nil
+}
+
+func serverRuns(db *store.DB, server string) ([]Run, error) {
+	rows, err := db.Query(`SELECT id,pane,provider,pid,state,changed,seen,ifnull(command,'') FROM runs WHERE server=? AND dismissed=0`, server)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var runs []Run
+	for rows.Next() {
+		var r Run
+		if err = rows.Scan(&r.ID, &r.Pane, &r.Provider, &r.pid, &r.State, &r.Changed, &r.Seen, &r.Command); err != nil {
+			return nil, err
+		}
+		runs = append(runs, r)
+	}
+	return runs, rows.Err()
 }

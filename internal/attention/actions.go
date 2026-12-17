@@ -7,16 +7,15 @@ import (
 
 func mark(db *store.DB, r Run, ack bool) error {
 	state, seen, dismissed := r.State, store.Now(), false
-	if state == "reply" || ack && state == "failed" && r.Command == "" {
-		state = "idle"
-		seen = 0
-	} else if ack {
-		if r.Command != "" {
-			dismissed = true
-		} else {
-			state = "working"
-			seen = 0
-		}
+	switch {
+	case state == "reply":
+		state, seen = "idle", 0
+	case ack && r.Command != "":
+		dismissed = true
+	case ack && state == "failed":
+		state, seen = "idle", 0
+	case ack:
+		state, seen = "working", 0
 	}
 	_, err := db.Exec("UPDATE runs SET state=?,seen=?,dismissed=? WHERE id=? AND changed=?", state, seen, dismissed, r.ID, r.Changed)
 	return err

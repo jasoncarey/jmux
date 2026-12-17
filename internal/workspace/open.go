@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -16,17 +15,9 @@ import (
 	"github.com/jasoncarey/jmux/internal/tmux"
 )
 
-func interactive(name string, args ...string) error {
-	cmd := exec.Command(name, args...)
-	cmd.Stdin = os.Stdin
-	cmd.Stdout = os.Stdout
-	cmd.Stderr = os.Stderr
-	return cmd.Run()
-}
-
 func Open(path, branch, client string) error {
 	if adapter := os.Getenv("JMUX_WORKTREE"); adapter != "" {
-		return interactive(adapter, path, branch, client)
+		return command.Interactive(adapter, path, branch, client)
 	}
 	agent := cmp.Or(os.Getenv("JMUX_PROVIDER"), "claude")
 	if !provider.Supported(agent) {
@@ -55,10 +46,10 @@ func Open(path, branch, client string) error {
 		if err = os.MkdirAll(filepath.Dir(path), 0755); err != nil {
 			return err
 		}
-		if err = interactive("git", "-C", root, "fetch", "--quiet", "origin", "HEAD"); err != nil {
+		if err = command.Interactive("git", "-C", root, "fetch", "--quiet", "origin", "HEAD"); err != nil {
 			return err
 		}
-		if err = interactive("git", "-C", root, "worktree", "add", "--no-track", "-b", branch, path, "FETCH_HEAD"); err != nil {
+		if err = command.Interactive("git", "-C", root, "worktree", "add", "--no-track", "-b", branch, path, "FETCH_HEAD"); err != nil {
 			return err
 		}
 	}
@@ -121,11 +112,7 @@ func newTreePath(root, branch string) (string, error) {
 }
 
 func sessionName(root, path string) (string, error) {
-	name := filepath.Base(root)
-	if path != root {
-		name += "/" + filepath.Base(path)
-	}
-	name = strings.NewReplacer(".", "_", ":", "_").Replace(name)
+	name := strings.NewReplacer(".", "_", ":", "_").Replace(treeName(root, path))
 	data, err := tmux.Output("list-sessions", "-F", "#{session_name}")
 	if err != nil {
 		return "", err

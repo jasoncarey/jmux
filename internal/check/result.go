@@ -18,6 +18,19 @@ type result struct {
 	Initial, Final string
 }
 
+func (r result) record(db *store.DB) {
+	err := r.save(db)
+	if err == nil {
+		return
+	}
+	fmt.Fprintf(os.Stderr, "jmux: cannot record exit %d for %s: %v\n", r.Code, r.ID, err)
+	if err := r.queue(db.Root); err != nil {
+		fmt.Fprintln(os.Stderr, "jmux: unable to save pending result:", err)
+		return
+	}
+	fmt.Fprintln(os.Stderr, "jmux: saved result locally for retry")
+}
+
 func (r result) save(db *store.DB) error {
 	tx, err := db.Begin()
 	if err != nil {

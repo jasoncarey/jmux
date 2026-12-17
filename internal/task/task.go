@@ -6,13 +6,13 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/jasoncarey/jmux/internal/command"
 	"github.com/jasoncarey/jmux/internal/repo"
 	"github.com/jasoncarey/jmux/internal/store"
 )
@@ -34,7 +34,7 @@ func Run(db *store.DB, args []string) (int, error) {
 		return 0, list(db, path)
 	}
 	usage := errors.New("usage: jmux task list | show ID | new|edit|handoff ID [--stdin]")
-	if len(args) < 2 || len(args) > 3 || len(args) == 3 && args[2] != "--stdin" || !identifier.MatchString(args[1]) {
+	if len(args) < 2 || !identifier.MatchString(args[1]) {
 		return 2, usage
 	}
 	action, id := args[0], args[1]
@@ -45,9 +45,16 @@ func Run(db *store.DB, args []string) (int, error) {
 		}
 		return 0, show(db, path, id)
 	case "new", "edit", "handoff":
+		if len(args) > 3 || len(args) == 3 && args[2] != "--stdin" {
+			return 2, usage
+		}
 	default:
 		return 2, usage
 	}
+	return writeNote(db, path, id, action, len(args) == 3)
+}
+
+func writeNote(db *store.DB, path, id, action string, fromStdin bool) (int, error) {
 	version, err := Version(db, path, id)
 	if err != nil {
 		return 1, err
@@ -66,7 +73,7 @@ func Run(db *store.DB, args []string) (int, error) {
 		}
 	}
 	var body string
-	if len(args) == 3 {
+	if fromStdin {
 		body, err = read(os.Stdin)
 	} else {
 		body, err = edit(db.Root, initial)
@@ -81,20 +88,28 @@ func Run(db *store.DB, args []string) (int, error) {
 	if action == "handoff" {
 		kind = "handoff"
 	}
-	result, err := db.Exec(`INSERT INTO task_notes(path,task,version,kind,body) VALUES(?,?,?,?,?)
- ON CONFLICT(path,task,version) DO NOTHING`, path, id, version+1, kind, body)
-	if err == nil {
-		var count int64
-		count, err = result.RowsAffected()
-		if err == nil && count == 0 {
-			err = errors.New("task changed during edit")
-		}
+	version++
+	if err := save(db, path, id, version, kind, body); err != nil {
+		return 1, fmt.Errorf("saving %s version %d: %w", id, version, preserve(db.Root, body, err))
 	}
-	if err != nil {
-		return 1, fmt.Errorf("saving %s version %d: %w", id, version+1, preserve(db.Root, body, err))
-	}
-	fmt.Printf("%s · %s saved · version %d\n", id, kind, version+1)
+	fmt.Printf("%s · %s saved · version %d\n", id, kind, version)
 	return 0, nil
+}
+
+func save(db *store.DB, path, id string, version int, kind, body string) error {
+	result, err := db.Exec(`INSERT INTO task_notes(path,task,version,kind,body) VALUES(?,?,?,?,?)
+ ON CONFLICT(path,task,version) DO NOTHING`, path, id, version, kind, body)
+	if err != nil {
+		return err
+	}
+	count, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if count == 0 {
+		return errors.New("task changed during edit")
+	}
+	return nil
 }
 
 func preserve(state, body string, cause error) error {
@@ -149,9 +164,7 @@ func edit(state, initial string) (string, error) {
 		return "", err
 	}
 	editor := cmp.Or(os.Getenv("VISUAL"), os.Getenv("EDITOR"), "nvim")
-	cmd := exec.Command(editor, path)
-	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
-	if err := cmd.Run(); err != nil {
+	if err := command.Interactive(editor, path); err != nil {
 		return "", err
 	}
 	f, err := os.OpenInRoot(dir, "note.md")

@@ -57,12 +57,15 @@ func run(args []string) (int, error) {
 		return 0, nil
 	case "hook":
 		id := cmp.Or(os.Getenv("JMUX_RUN"), os.Getenv("FLEET_RUN"))
-		if id != "" {
-			if db, err := store.Open(); err == nil {
-				defer db.Close()
-				_ = provider.Hook(db, id, os.Stdin)
-			}
+		if id == "" {
+			return 0, nil
 		}
+		db, err := store.Open()
+		if err != nil {
+			return 0, nil
+		}
+		defer db.Close()
+		_ = provider.Hook(db, id, os.Stdin)
 		return 0, nil
 	}
 	db, err := store.Open()
@@ -73,6 +76,10 @@ func run(args []string) (int, error) {
 	if err := check.Recover(db); err != nil {
 		fmt.Fprintln(os.Stderr, "jmux: pending check result:", err)
 	}
+	return dispatch(db, cmd, args)
+}
+
+func dispatch(db *store.DB, cmd string, args []string) (int, error) {
 	origin, _ := os.Getwd()
 	switch cmd {
 	case "task":
@@ -105,9 +112,13 @@ func run(args []string) (int, error) {
 		}
 		return 0, workspace.Pick(db, client, origin)
 	case "list", "status", "next", "ack", "open", "preview":
+		return runWithSnapshot(db, cmd, args, origin)
 	default:
 		return 2, errors.New(usage)
 	}
+}
+
+func runWithSnapshot(db *store.DB, cmd string, args []string, origin string) (int, error) {
 	s, err := attention.Read(db)
 	if err != nil {
 		return 1, err

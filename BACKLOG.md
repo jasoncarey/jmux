@@ -1,9 +1,5 @@
 # Backlog
 
-## Preserve agent transcripts
-
-Implemented for task-linked runs and verified with dummy providers. See [archive usage](README.md#archive-conversations-for-a-task). Live provider validation remains open.
-
-Keep a private local archive of Claude Code and Codex conversations outside the repository. Link each transcript to its worktree and task so it stays searchable after `/clear`, session closure or provider history cleanup.
-
-Test with dummy transcripts. After clearing the conversation and removing the provider's copy, confirm the original transcript is still readable from jmux and the new conversation has a separate record.
+- After reviewing hook trust, manually verify Claude Code and Codex events and transcript capture across `/clear`, resume and session end.
+- Test concurrent `Stop` hooks with dummy transcripts near 32 MiB while polling `jmux status`. Confirm each reply reaches the queue within the hook timeout.
+- Measure picker latency and check fingerprinting cost on large repositories.

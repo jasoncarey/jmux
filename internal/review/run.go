@@ -90,26 +90,41 @@ func Run(args []string) (int, error) {
 		tree.head = s.Head
 	}
 	r.Reviews = tree.collect(names, data, time.Duration(*timeout)*time.Second)
-	_, current, err := t.capture()
-	freshness := "current"
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "jmux: cannot recheck review inputs:", err)
-		freshness = "unknown"
-	} else if !bytes.Equal(data, current) {
-		freshness = "stale"
-	} else if len(r.DirtySubmodules) > 0 {
-		freshness = "unknown"
-	}
+	freshness := t.recheck(data, r.DirtySubmodules)
 	r.merge(freshness)
-	code := 0
-	for _, review := range r.Reviews {
-		if review.Error != "" || freshness != "current" {
-			code = 1
-		}
-	}
+	code := r.exitCode()
 	if *asJSON {
 		return code, json.NewEncoder(os.Stdout).Encode(r)
 	}
+	r.print(root, freshness)
+	return code, nil
+}
+
+func (t target) recheck(data []byte, dirtySubmodules []string) string {
+	_, current, err := t.capture()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "jmux: cannot recheck review inputs:", err)
+		return "unknown"
+	}
+	if !bytes.Equal(data, current) {
+		return "stale"
+	}
+	if len(dirtySubmodules) > 0 {
+		return "unknown"
+	}
+	return "current"
+}
+
+func (r report) exitCode() int {
+	for _, review := range r.Reviews {
+		if review.Error != "" || review.Freshness != "current" {
+			return 1
+		}
+	}
+	return 0
+}
+
+func (r report) print(root *os.Root, freshness string) {
 	fmt.Fprintf(os.Stderr, "jmux: snapshot %.12s · %s · %d findings\n", r.Snapshot, freshness, len(r.Findings))
 	for _, path := range r.DirtySubmodules {
 		fmt.Fprintf(os.Stderr, "jmux: changes inside submodule %q require separate review\n", path)
@@ -118,13 +133,13 @@ func Run(args []string) (int, error) {
 		fmt.Fprintf(os.Stderr, "jmux: PR locations refer to %.12s. Editor links open the current checkout.\n", r.Head)
 	}
 	for _, f := range r.Findings {
+		message := fmt.Sprintf("[%s, %s] %s", freshness, strings.Join(f.Reviewers, ", "), f.Message)
 		if r.Base != "" && !localPath(root, f.Path) {
-			fmt.Fprintf(os.Stderr, "jmux: %.12s %q line %d [%s, %s] %s\n", r.Head, f.Path, f.Line, freshness, strings.Join(f.Reviewers, ", "), f.Message)
+			fmt.Fprintf(os.Stderr, "jmux: %.12s %q line %d %s\n", r.Head, f.Path, f.Line, message)
 			continue
 		}
-		fmt.Printf("%s:%d:1: [%s, %s] %s\n", filepath.Join(t.root, f.Path), f.Line, freshness, strings.Join(f.Reviewers, ", "), f.Message)
+		fmt.Printf("%s:%d:1: %s\n", filepath.Join(root.Name(), f.Path), f.Line, message)
 	}
-	return code, nil
 }
 
 func (t reviewTree) collect(names []string, data []byte, timeout time.Duration) []result {

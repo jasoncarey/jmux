@@ -150,4 +150,4 @@ Review and edit the output before using it. These commands omit private task not
 
 Start at [CLI dispatch](cmd/jmux/cli.go). Each feature lives with its tests under `internal/`. See [AGENTS.md](AGENTS.md) for package ownership and the change workflow. Bubble Tea v2 provides terminal input and rendering. SQLite stores hook state and check history across processes. Module versions are locked in go.mod and go.sum.
 
-Run `make test` for vet and Go tests. `make integration` builds a local executable and drives a private tmux server through a real PTY. Python 3 is used only by this test harness. It supplies fake providers and an isolated HOME. No model credentials or live tmux sessions are required. See [HANDOFF.md](HANDOFF.md) before continuing development.
+Run `make test` for vet and Go tests. `make integration` builds a local executable and drives a private tmux server through a real PTY. Python 3 is used only by this test harness. It supplies fake providers and an isolated HOME. No model credentials or live tmux sessions are required.

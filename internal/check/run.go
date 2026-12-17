@@ -38,14 +38,7 @@ func Run(db *store.DB, args []string) (int, error) {
 	}
 	id := store.NewID()
 	argv := fs.Args()
-	words := make([]string, len(argv))
-	for i, v := range argv {
-		words[i] = v
-		if v == "" || strings.ContainsAny(v, " \t\n\"'\\") {
-			words[i] = strconv.Quote(v)
-		}
-	}
-	label := strings.Join(words, " ")
+	label := commandLabel(argv)
 	file := filepath.Join(db.Root, id+".log")
 	f, err := os.OpenFile(file, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0600)
 	if err != nil {
@@ -75,17 +68,21 @@ func Run(db *store.DB, args []string) (int, error) {
 	end := store.Now()
 	after := captureInputs()
 	completed := result{ID: id, State: state, End: end, Code: code, Initial: before.fingerprint, Final: after.fingerprint}
-	if err := completed.save(db); err != nil {
-		fmt.Fprintf(os.Stderr, "jmux: cannot record exit %d for %s: %v\n", code, id, err)
-		if queueErr := completed.queue(db.Root); queueErr != nil {
-			fmt.Fprintln(os.Stderr, "jmux: unable to save pending result:", queueErr)
-		} else {
-			fmt.Fprintln(os.Stderr, "jmux: saved result locally for retry")
-		}
-	}
+	completed.record(db)
 	if info, err := f.Stat(); err == nil {
 		io.Copy(os.Stdout, io.NewSectionReader(f, max(0, info.Size()-4096), 4096))
 	}
 	fmt.Printf("\njmux %s · %s · %.1fs · %s · jmux log %s\n", id[:8], state, end-start, inputStatus(before.fingerprint, after.fingerprint, after.fingerprint), id[:8])
 	return code, nil
+}
+
+func commandLabel(argv []string) string {
+	words := make([]string, len(argv))
+	for i, v := range argv {
+		words[i] = v
+		if v == "" || strings.ContainsAny(v, " \t\n\"'\\") {
+			words[i] = strconv.Quote(v)
+		}
+	}
+	return strings.Join(words, " ")
 }

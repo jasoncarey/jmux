@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/jasoncarey/jmux/internal/command"
+	"github.com/jasoncarey/jmux/internal/repo"
 )
 
 type inputs struct {
@@ -43,17 +44,14 @@ func captureRepo(ctx context.Context, dir string) inputs {
 	if err != nil || dir != "." && path != dir {
 		return inputs{revision: "no HEAD"}
 	}
-	git := func(args ...string) (string, error) {
-		return command.OutputContext(ctx, "git", append([]string{"--no-optional-locks", "-C", path}, args...)...)
-	}
-	head, err := git("rev-parse", "--verify", "HEAD")
+	head, err := repo.Git(ctx, path, "rev-parse", "--verify", "HEAD")
 	if err != nil {
 		if dir == "." {
 			return inputs{revision: "no HEAD"}
 		}
 		head = "unborn"
 	}
-	status, err := git("status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all", "--ignore-submodules=none")
+	status, err := repo.Git(ctx, path, "status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all", "--ignore-submodules=none")
 	if err != nil {
 		return inputs{revision: head}
 	}
@@ -61,7 +59,7 @@ func captureRepo(ctx context.Context, dir string) inputs {
 		return inputs{revision: head, fingerprint: head}
 	}
 	result := inputs{revision: head + " + local changes"}
-	index, err := git("diff", "--cached", "--raw", "--no-ext-diff", "--no-renames", "--no-abbrev", "-z", "--")
+	index, err := repo.Git(ctx, path, "diff", "--cached", "--raw", "--no-ext-diff", "--no-renames", "--no-abbrev", "-z", "--")
 	if err != nil {
 		return result
 	}
