@@ -8,6 +8,7 @@ import (
 
 	"github.com/jasoncarey/jmux/internal/attention"
 	"github.com/jasoncarey/jmux/internal/check"
+	"github.com/jasoncarey/jmux/internal/cleanup"
 	"github.com/jasoncarey/jmux/internal/inspect"
 	"github.com/jasoncarey/jmux/internal/prepare"
 	"github.com/jasoncarey/jmux/internal/provider"
@@ -64,7 +65,7 @@ func run(args []string) (int, error) {
 		if err != nil {
 			return 0, nil
 		}
-		defer db.Close()
+		defer cleanup.Close(db)
 		_ = provider.Hook(db, id, os.Stdin)
 		return 0, nil
 	}
@@ -72,7 +73,7 @@ func run(args []string) (int, error) {
 	if err != nil {
 		return 1, err
 	}
-	defer db.Close()
+	defer cleanup.Close(db)
 	if err := check.Recover(db); err != nil {
 		fmt.Fprintln(os.Stderr, "jmux: pending check result:", err)
 	}

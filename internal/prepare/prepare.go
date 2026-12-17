@@ -1,3 +1,4 @@
+// Package prepare drafts commit and pull request text with check evidence and migration advisories.
 package prepare
 
 import (

@@ -1,3 +1,4 @@
+// Package review runs reviewers against the same snapshot and merges findings with freshness checks.
 package review
 
 import (
@@ -16,6 +17,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/jasoncarey/jmux/internal/cleanup"
 	"github.com/jasoncarey/jmux/internal/repo"
 )
 
@@ -52,7 +54,7 @@ func Run(args []string) (int, error) {
 	}
 	names := flags.Args()
 	if len(names) < 2 || *timeout <= 0 || t.base == "" && t.head != "" {
-		return 2, errors.New("usage: jmux review [--json] [--timeout SEC] [--base REF [--head REF]] -- REVIEWER REVIEWER ...")
+		return 2, errors.New("usage: jmux review [--json] [--timeout SEC] [--base REF [--head REF]] -- REVIEWER REVIEWER [REVIEWER...]")
 	}
 	seen := map[string]bool{}
 	for _, name := range names {
@@ -73,7 +75,7 @@ func Run(args []string) (int, error) {
 	if err != nil {
 		return 1, err
 	}
-	defer root.Close()
+	defer cleanup.Close(root)
 	s, data, err := t.capture()
 	if err != nil {
 		return 1, err

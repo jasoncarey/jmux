@@ -1,3 +1,4 @@
+// Package command runs subprocesses interactively or captures output with time and size limits.
 package command
 
 import (

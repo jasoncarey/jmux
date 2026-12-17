@@ -1,3 +1,4 @@
+// Package task keeps private ticket revisions and handoffs for each worktree.
 package task
 
 import (
@@ -12,6 +13,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/jasoncarey/jmux/internal/cleanup"
 	"github.com/jasoncarey/jmux/internal/command"
 	"github.com/jasoncarey/jmux/internal/repo"
 	"github.com/jasoncarey/jmux/internal/store"
@@ -153,7 +155,7 @@ func edit(state, initial string) (string, error) {
 	keep := false
 	defer func() {
 		if !keep {
-			os.RemoveAll(dir)
+			cleanup.RemoveAll(dir)
 		}
 	}()
 	path := filepath.Join(dir, "note.md")
@@ -171,7 +173,7 @@ func edit(state, initial string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	defer f.Close()
+	defer cleanup.Close(f)
 	body, err := read(f)
 	if err != nil {
 		keep = true
@@ -185,7 +187,7 @@ func list(db *store.DB, path string) error {
 	if err != nil {
 		return err
 	}
-	defer rows.Close()
+	defer cleanup.Close(rows)
 	for rows.Next() {
 		var id, created string
 		if err := rows.Scan(&id, &created); err != nil {
@@ -204,7 +206,7 @@ func show(db *store.DB, path, id string) error {
 	if err != nil {
 		return err
 	}
-	defer rows.Close()
+	defer cleanup.Close(rows)
 	found := false
 	for rows.Next() {
 		var kind, created, body string

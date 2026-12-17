@@ -1,3 +1,4 @@
+// Package attention orders pending runs across live tmux panes and handles jumps and dismissals.
 package attention
 
 import (
@@ -51,9 +52,10 @@ func (r Run) Compare(other Run) int {
 
 func (r Run) Detail() string {
 	name := r.Provider
-	if name == "claude" {
+	switch name {
+	case "claude":
 		name = "Claude"
-	} else if name == "codex" {
+	case "codex":
 		name = "Codex"
 	}
 	return name + " " + r.State

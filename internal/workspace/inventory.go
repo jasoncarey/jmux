@@ -64,7 +64,7 @@ func pinnedPaths() ([]string, error) {
 		return nil, err
 	}
 	var paths []string
-	for _, line := range strings.Split(string(data), "\n") {
+	for line := range strings.SplitSeq(string(data), "\n") {
 		path, _, _ := strings.Cut(line, "#")
 		path = strings.TrimSpace(path)
 		if strings.HasPrefix(path, "~/") {
@@ -128,9 +128,9 @@ func worktrees(paths []string) map[string]item {
 			continue
 		}
 		var root string
-		for _, record := range strings.Split(strings.TrimRight(data, "\x00"), "\x00\x00") {
+		for record := range strings.SplitSeq(strings.TrimRight(data, "\x00"), "\x00\x00") {
 			fields := map[string]string{}
-			for _, line := range strings.Split(record, "\x00") {
+			for line := range strings.SplitSeq(record, "\x00") {
 				k, v, _ := strings.Cut(line, " ")
 				fields[k] = v
 			}

@@ -8,8 +8,10 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
+	"github.com/jasoncarey/jmux/internal/cleanup"
 	"github.com/jasoncarey/jmux/internal/command"
 	"github.com/jasoncarey/jmux/internal/repo"
 )
@@ -67,9 +69,9 @@ func captureRepo(ctx context.Context, dir string) inputs {
 	if err != nil {
 		return result
 	}
-	defer root.Close()
+	defer cleanup.Close(root)
 	digest := sha256.New()
-	fmt.Fprintf(digest, "%s %x %x", head, sha256.Sum256([]byte(index)), sha256.Sum256([]byte(status)))
+	_, _ = fmt.Fprintf(digest, "%s %x %x", head, sha256.Sum256([]byte(index)), sha256.Sum256([]byte(status)))
 	for entry := range strings.SplitSeq(strings.TrimSuffix(status, "\x00"), "\x00") {
 		if ctx.Err() != nil || len(entry) < 4 || entry[2] != ' ' {
 			return result
@@ -95,16 +97,16 @@ func hashFile(ctx context.Context, digest io.Writer, root *os.Root, path string)
 		if err != nil {
 			return err
 		}
-		fmt.Fprintf(digest, " link %q", target)
-		return nil
+		_, err = fmt.Fprintf(digest, " link %q", target)
+		return err
 	}
 	if info.IsDir() {
 		child := captureRepo(ctx, filepath.Join(root.Name(), path))
 		if child.fingerprint == "" {
 			return fmt.Errorf("unknown nested inputs for %q", path)
 		}
-		fmt.Fprintf(digest, " repo %s", child.fingerprint)
-		return nil
+		_, err = fmt.Fprintf(digest, " repo %s", child.fingerprint)
+		return err
 	}
 	if !info.Mode().IsRegular() {
 		return fmt.Errorf("unsupported file type for %q", path)
@@ -113,15 +115,16 @@ func hashFile(ctx context.Context, digest io.Writer, root *os.Root, path string)
 	if err != nil {
 		return err
 	}
-	defer file.Close()
-	stop := context.AfterFunc(ctx, func() { file.Close() })
+	closeFile := sync.OnceFunc(func() { cleanup.Close(file) })
+	defer closeFile()
+	stop := context.AfterFunc(ctx, closeFile)
 	defer stop()
 	content := sha256.New()
 	if _, err := io.Copy(content, file); err != nil {
 		return err
 	}
-	fmt.Fprintf(digest, " %o %x", info.Mode().Perm(), content.Sum(nil))
-	return nil
+	_, err = fmt.Fprintf(digest, " %o %x", info.Mode().Perm(), content.Sum(nil))
+	return err
 }
 
 func inputStatus(before, after, current string) string {

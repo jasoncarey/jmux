@@ -1,3 +1,4 @@
+// Package inspect discovers repository checks and reports local evidence without running the checks.
 package inspect
 
 import (

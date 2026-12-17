@@ -14,7 +14,11 @@ func TestParse(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer root.Close()
+	t.Cleanup(func() {
+		if err := root.Close(); err != nil {
+			t.Error(err)
+		}
+	})
 	tree := reviewTree{root: root}
 	if err := root.Symlink(t.TempDir(), "outside"); err != nil {
 		t.Fatal(err)

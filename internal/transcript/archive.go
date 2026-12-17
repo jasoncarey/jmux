@@ -1,3 +1,4 @@
+// Package transcript archives, searches and retrieves conversations linked to worktree tasks.
 package transcript
 
 import (
@@ -12,6 +13,7 @@ import (
 	"syscall"
 	"unicode/utf8"
 
+	"github.com/jasoncarey/jmux/internal/cleanup"
 	"github.com/jasoncarey/jmux/internal/repo"
 	"github.com/jasoncarey/jmux/internal/store"
 	"github.com/jasoncarey/jmux/internal/task"
@@ -125,12 +127,12 @@ func read(provider, path string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer root.Close()
+	defer cleanup.Close(root)
 	f, err := root.OpenFile(name, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return nil, err
 	}
-	defer f.Close()
+	defer cleanup.Close(f)
 	return readJSONL(f)
 }
 

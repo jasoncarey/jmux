@@ -1,3 +1,4 @@
+// Package tmux identifies the current tmux server and client and runs tmux commands.
 package tmux
 
 import (

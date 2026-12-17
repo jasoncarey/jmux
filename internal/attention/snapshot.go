@@ -6,6 +6,7 @@ import (
 	"syscall"
 
 	"github.com/jasoncarey/jmux/internal/check"
+	"github.com/jasoncarey/jmux/internal/cleanup"
 	"github.com/jasoncarey/jmux/internal/store"
 	"github.com/jasoncarey/jmux/internal/tmux"
 )
@@ -17,7 +18,7 @@ func Read(db *store.DB) (Snapshot, error) {
 		return s, err
 	}
 	server := ""
-	for _, line := range strings.Split(data, "\n") {
+	for line := range strings.SplitSeq(data, "\n") {
 		f := strings.SplitN(line, "\t", 8)
 		if len(f) != 8 || f[2] != "0" {
 			continue
@@ -66,7 +67,7 @@ func serverRuns(db *store.DB, server string) ([]Run, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer cleanup.Close(rows)
 	var runs []Run
 	for rows.Next() {
 		var r Run

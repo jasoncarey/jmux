@@ -1,9 +1,7 @@
 """Run with python3 integration/test_jmux.py. No live tmux server, agents or network."""
-from concurrent.futures import ThreadPoolExecutor
 import fcntl
 import json
 import os
-from pathlib import Path
 import pty
 import select
 import sqlite3
@@ -14,6 +12,8 @@ import tempfile
 import termios
 import time
 import unittest
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 
 SOURCE = Path(__file__).resolve().parents[1]
 
@@ -25,9 +25,15 @@ class Jmux(unittest.TestCase):
         self.home = Path(temp.name).resolve()
         self.repo = self.home / "api"
         self.socket = str(self.home / "test.sock")
-        self.env = dict(HOME=str(self.home), PATH=f"{self.home}/bin:{SOURCE}/bin:{os.environ['PATH']}",
-                        USER=os.environ.get("USER", "test"), TERM="xterm-256color", SHELL="/bin/bash",
-                        LANG="en_US.UTF-8", GIT_CONFIG_NOSYSTEM="1")
+        self.env = {
+            "HOME": str(self.home),
+            "PATH": f"{self.home}/bin:{SOURCE}/bin:{os.environ['PATH']}",
+            "USER": os.environ.get("USER", "test"),
+            "TERM": "xterm-256color",
+            "SHELL": "/bin/bash",
+            "LANG": "en_US.UTF-8",
+            "GIT_CONFIG_NOSYSTEM": "1",
+        }
         pins = self.home / "pins"
         pins.write_text(f"{self.repo}\n{self.home}/missing\n")
         self.env["JMUX_PINS"] = str(pins)
@@ -54,7 +60,7 @@ for line in sys.stdin:
 
     def cmd(self, *args, expected=0, cwd=None):
         proc = subprocess.run(args, cwd=cwd or self.home, env=self.env, text=True,
-                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=15)
+                              capture_output=True, check=False, timeout=15)
         self.assertEqual(proc.returncode, expected, (args, proc.stdout, proc.stderr))
         return proc.stdout.strip()
 
@@ -159,7 +165,7 @@ print('{"findings":[]}')
     def test_review_large_untracked(self):
         with (self.repo / "large").open("wb") as f:
             f.truncate((32 << 20) + 1)
-        result = subprocess.run(["jmux", "review", "--", "one", "two"], cwd=self.repo,
+        result = subprocess.run(["jmux", "review", "--", "one", "two"], cwd=self.repo, check=False,
                                 env=self.env, text=True, capture_output=True, timeout=10)
         self.assertEqual(result.returncode, 1)
         self.assertIn("review snapshot exceeds 32 MiB", result.stderr)
@@ -205,6 +211,7 @@ print(json.dumps({"findings": [
                 self.reviewer("first", body), self.reviewer("second", body)]
         with subprocess.Popen(args, cwd=self.repo, env=self.env, text=True,
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
+            assert proc.stderr is not None
             progress = proc.stderr.readline()
             extra.write_text("after")
             (self.home / "release").touch()
@@ -303,8 +310,9 @@ print(json.dumps({"findings": [f, f]}))
         failed = self.reviewer("failed", "print('{\"findings\":[]}')\nsys.exit(7)")
         report = json.loads(self.cmd("jmux", "review", "--json", "--timeout", "2", "--",
                                      good, invalid, slow, failed, cwd=self.repo, expected=1))
-        self.assertEqual(report["findings"], [dict(path="file", line=1, message="keep me",
-                                                   reviewers=["good"])])
+        self.assertEqual(report["findings"], [
+            {"path": "file", "line": 1, "message": "keep me", "reviewers": ["good"]},
+        ])
         results = report["reviews"]
         self.assertNotIn("error", results[0])
         self.assertIn("findings", results[1]["error"])
@@ -334,6 +342,7 @@ print('{"findings":[{"path":"file","line":1,"message":"check this"}]}')
         args = ["jmux", "review", "--json", "--timeout", "5", "--base", "base", "--", fast, slow]
         with subprocess.Popen(args, cwd=self.repo, env=self.env, text=True,
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
+            assert proc.stderr is not None
             progress = proc.stderr.readline()
             if delete:
                 self.cmd("git", "rm", "file", cwd=self.repo)
@@ -345,8 +354,9 @@ print('{"findings":[{"path":"file","line":1,"message":"check this"}]}')
         report = json.loads(out)
         self.assertEqual(report["head"], original)
         self.assertEqual([r["freshness"] for r in report["reviews"]], ["stale", "stale"])
-        self.assertEqual(report["findings"], [dict(path="file", line=1, message="check this",
-                                                   reviewers=["waiting"])])
+        self.assertEqual(report["findings"], [
+            {"path": "file", "line": 1, "message": "check this", "reviewers": ["waiting"]},
+        ])
 
     def test_review_dirty_submodule(self):
         nested = self.repo / "library"
@@ -364,6 +374,7 @@ print('{"findings":[]}')
         args = ["jmux", "review", "--json", "--timeout", "5", "--", fast, slow]
         with subprocess.Popen(args, cwd=self.repo, env=self.env, text=True,
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
+            assert proc.stderr is not None
             progress = proc.stderr.readline()
             (nested / "file").write_text("after")
             (self.home / "release").touch()
@@ -448,7 +459,7 @@ printf '%s\\n' "$NOTE" >> "$1"
         for data in (b"pasted\x1b[31mtext", b"one\rtwo", b"", b"x" * (1024 * 1024 + 100)):
             with self.subTest(size=len(data)):
                 source.write_bytes(data)
-                result = subprocess.run(["jmux", "task", "edit", "issue"], cwd=self.repo,
+                result = subprocess.run(["jmux", "task", "edit", "issue"], check=False, cwd=self.repo,
                                         env=self.env, capture_output=True, text=True, timeout=15)
                 self.assertEqual(result.returncode, 1)
                 self.assertIn("draft saved to ", result.stderr)
@@ -472,7 +483,7 @@ set -e
 echo newer | jmux task edit issue --stdin
 echo unsaved > "$1"
 """)
-        result = subprocess.run(["jmux", "task", "edit", "issue"], cwd=self.repo, env=self.env,
+        result = subprocess.run(["jmux", "task", "edit", "issue"], check=False, cwd=self.repo, env=self.env,
                                 capture_output=True, text=True, timeout=15)
         self.assertEqual(result.returncode, 1)
         self.assertIn("newer", self.cmd("jmux", "task", "show", "issue", cwd=self.repo))
@@ -611,7 +622,8 @@ echo unsaved > "$1"
         self.tmux("rename-session", "-t", "=task-1:", "renamed")
         self.tmux("new-session", "-d", "-s", "api", "-c", str(self.home))
         times = []
-        for i in range(6):
+        data = ""
+        for _ in range(6):
             start = time.monotonic()
             data = self.cmd("jmux", "list")
             times.append(round(1000*(time.monotonic()-start)))
@@ -633,6 +645,9 @@ echo unsaved > "$1"
             data += self.read()
         self.assertIn(needle, data[-10000:])
         print("popup visible within ms", round(1000*(time.monotonic()-start)))
+
+    def wait_ready(self, pane):
+        self.wait(lambda: "ready" in self.tmux("capture-pane", "-p", "-t", pane))
 
     def event(self, pane, name, **fields):
         data = dict(hook_event_name=name, **fields)
@@ -656,7 +671,7 @@ echo unsaved > "$1"
         for provider, directory in (("claude", ".claude/projects/api"), ("codex", ".codex/sessions")):
             pane = self.tmux("new-window", "-d", "-P", "-F", "#{pane_id}", "-t", "desk:",
                              "-c", str(sub), f"exec jmux run --task API-42 {provider}")
-            self.wait(lambda: "ready" in self.tmux("capture-pane", "-p", "-t", pane))
+            self.wait_ready(pane)
             folder = self.home / directory
             folder.mkdir(parents=True)
             original = folder / "original.jsonl"
@@ -696,7 +711,7 @@ echo unsaved > "$1"
         other = self.home / "other"
         self.cmd("git", "worktree", "add", "-q", "--detach", str(other), cwd=self.repo)
         self.assertEqual(archive("list", cwd=other), "")
-        archive("show", ident, cwd=other, expected=1)
+        archive("show", matches[-1].split()[0], cwd=other, expected=1)
         self.assertEqual(self.cmd("git", "status", "--porcelain", cwd=self.repo), "")
         (self.repo / "change").write_text("public")
         self.cmd("git", "add", "change", cwd=self.repo)
@@ -721,7 +736,7 @@ print('{"findings":[]}')"""
         for _ in range(2):
             pane = self.tmux("new-window", "-d", "-P", "-F", "#{pane_id}", "-t", "desk:",
                              "-c", str(self.repo), "exec jmux run --task API-42 codex")
-            self.wait(lambda: "ready" in self.tmux("capture-pane", "-p", "-t", pane))
+            self.wait_ready(pane)
             self.event(pane, "SessionStart", source="resume", session_id="shared")
             self.event(pane, "UserPromptSubmit", session_id="shared")
             panes.append(pane)
@@ -748,7 +763,7 @@ print('{"findings":[]}')"""
         first = self.tmux("display", "-p", "-t", "work:", "#{pane_id}")
         self.attach()
         for pane in (first, second):
-            self.wait(lambda: "ready" in self.tmux("capture-pane", "-p", "-t", pane))
+            self.wait_ready(pane)
             self.event(pane, "SessionStart")
             self.event(pane, "UserPromptSubmit", turn_id="new")
         self.event(second, "Stop", turn_id="old")
@@ -794,7 +809,7 @@ print('{"findings":[]}')"""
         self.server()
         pane = self.tmux("new-window", "-d", "-P", "-F", "#{pane_id}", "-t", "desk:",
                          "exec jmux run claude")
-        self.wait(lambda: "ready" in self.tmux("capture-pane", "-p", "-t", pane))
+        self.wait_ready(pane)
         self.event(pane, "UserPromptSubmit")
         self.event(pane, "Stop")
         self.assertEqual(self.cmd("jmux", "status"), "1 reply")
@@ -830,7 +845,7 @@ print('{"findings":[]}')"""
         self.wait(lambda: "new branch in api" in self.read())
         os.write(self.fd, b"feat/example\r")
         self.wait(lambda: self.tmux("list-clients", "-F", "#{session_name}") == "api/feat-example")
-        self.wait(lambda: "ready" in self.tmux("capture-pane", "-p", "-t", "api/feat-example:claude"))
+        self.wait_ready("api/feat-example:claude")
         self.assertIn("Claude unconfirmed", self.cmd("jmux", "list"))
         self.cmd("jmux", "new", "feat-example", expected=1, cwd=self.repo)
         self.assertEqual(self.cmd("git", "branch", "--show-current", cwd=self.home / "dev/wt/api/feat-example"), "feat/example")
@@ -839,7 +854,7 @@ print('{"findings":[]}')"""
         self.server()
         pane = self.tmux("new-window", "-d", "-P", "-F", "#{pane_id}", "-t", "desk:",
                          "exec jmux run claude")
-        self.wait(lambda: "ready" in self.tmux("capture-pane", "-p", "-t", pane))
+        self.wait_ready(pane)
         self.event(pane, "UserPromptSubmit")
         self.event(pane, "PermissionRequest", agent_id="child")
         self.event(pane, "PostToolUse", tool_use_id="parent")
@@ -851,7 +866,7 @@ print('{"findings":[]}')"""
         self.server()
         pane = self.tmux("new-window", "-d", "-P", "-F", "#{pane_id}", "-t", "desk:",
                          "exec jmux run claude")
-        self.wait(lambda: "ready" in self.tmux("capture-pane", "-p", "-t", pane))
+        self.wait_ready(pane)
         self.event(pane, "SessionStart")
         self.event(pane, "SessionEnd", reason="resume")
         self.event(pane, "SessionStart", source="resume", session_id="second")
@@ -980,7 +995,7 @@ print('{"findings":[]}')"""
         self.server()
         pane = self.tmux("new-window", "-d", "-P", "-F", "#{pane_id}", "-t", "desk:",
                          "-c", str(self.repo), "exec jmux run codex")
-        self.wait(lambda: "ready" in self.tmux("capture-pane", "-p", "-t", pane))
+        self.wait_ready(pane)
         source = self.home / ".codex/sessions/session.jsonl"
         source.parent.mkdir()
         source.write_text('{"prompt":"unarchived"}\n')

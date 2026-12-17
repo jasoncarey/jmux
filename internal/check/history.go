@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jasoncarey/jmux/internal/cleanup"
 	"github.com/jasoncarey/jmux/internal/store"
 )
 
@@ -71,7 +72,7 @@ func History(db *store.DB, args []string) error {
 	if err != nil {
 		return err
 	}
-	defer rows.Close()
+	defer cleanup.Close(rows)
 	var records []record
 	for rows.Next() {
 		var r record
@@ -106,7 +107,7 @@ func History(db *store.DB, args []string) error {
 	if err != nil {
 		return err
 	}
-	defer f.Close()
+	defer cleanup.Close(f)
 	_, err = io.Copy(os.Stdout, f)
 	return err
 }

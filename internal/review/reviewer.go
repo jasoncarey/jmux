@@ -15,6 +15,8 @@ import (
 	"time"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/jasoncarey/jmux/internal/cleanup"
 )
 
 const profile = `(version 1)
@@ -130,7 +132,7 @@ func (t reviewTree) invoke(ctx context.Context, name string, data []byte) ([]fin
 	if err != nil {
 		return nil, err
 	}
-	defer os.RemoveAll(dir)
+	defer cleanup.RemoveAll(dir)
 	home, err := filepath.EvalSymlinks(dir)
 	if err != nil {
 		return nil, err

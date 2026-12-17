@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"syscall"
 
+	"github.com/jasoncarey/jmux/internal/cleanup"
 	"github.com/jasoncarey/jmux/internal/store"
 )
 
@@ -36,7 +37,7 @@ func (r result) save(db *store.DB) error {
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback()
+	defer cleanup.Rollback(tx)
 	_, err = tx.Exec("UPDATE runs SET state=?,changed=?,exit_code=? WHERE id=? AND command IS NOT NULL", r.State, r.End, r.Code, r.ID)
 	if err != nil {
 		return err

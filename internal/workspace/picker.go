@@ -1,3 +1,4 @@
+// Package workspace discovers Git worktrees and manages the picker, previews and tmux session setup.
 package workspace
 
 import (
@@ -262,7 +263,7 @@ func (m *model) View() tea.View {
 			}
 			add("0", label)
 		}
-		for _, line := range strings.Split(m.preview, "\n") {
+		for line := range strings.SplitSeq(m.preview, "\n") {
 			if line != "" {
 				add("2", line)
 			}

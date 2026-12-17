@@ -13,7 +13,11 @@ func TestLatestEvidence(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer db.Close()
+	t.Cleanup(func() {
+		if err := db.Close(); err != nil {
+			t.Error(err)
+		}
+	})
 	path := t.TempDir()
 	now := store.Now()
 	if _, err := db.Exec(`INSERT INTO runs(id, command, path, state, started, changed, pid) VALUES

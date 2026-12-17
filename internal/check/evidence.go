@@ -5,6 +5,7 @@ import (
 	"errors"
 	"sync"
 
+	"github.com/jasoncarey/jmux/internal/cleanup"
 	"github.com/jasoncarey/jmux/internal/store"
 )
 
@@ -22,7 +23,7 @@ func Latest(db *store.DB, root string, commands []string) (map[string]Evidence, 
 	if err != nil {
 		return nil, err
 	}
-	defer stmt.Close()
+	defer cleanup.Close(stmt)
 	current := sync.OnceValue(captureInputs)
 	for _, command := range commands {
 		var r record

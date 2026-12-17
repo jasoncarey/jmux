@@ -1,3 +1,4 @@
+// Package provider launches coding agents and translates hook events into pane state.
 package provider
 
 import (
@@ -6,6 +7,7 @@ import (
 	"os/exec"
 	"syscall"
 
+	"github.com/jasoncarey/jmux/internal/cleanup"
 	"github.com/jasoncarey/jmux/internal/store"
 	"github.com/jasoncarey/jmux/internal/tmux"
 	"github.com/jasoncarey/jmux/internal/transcript"
@@ -54,7 +56,7 @@ func Launch(db *store.DB, args []string) error {
 		if err != nil {
 			return err
 		}
-		defer tx.Rollback()
+		defer cleanup.Rollback(tx)
 		if _, err = tx.Exec("DELETE FROM runs WHERE server=? AND pane=? AND command IS NULL", server, pane); err != nil {
 			return err
 		}
@@ -67,10 +69,16 @@ func Launch(db *store.DB, args []string) error {
 		if err = tx.Commit(); err != nil {
 			return err
 		}
-		os.Setenv("JMUX_RUN", id)
-		os.Setenv("JMUX_BIN", exe)
+		if err := os.Setenv("JMUX_RUN", id); err != nil {
+			return err
+		}
+		if err := os.Setenv("JMUX_BIN", exe); err != nil {
+			return err
+		}
 		if os.Getenv("JMUX_LEGACY_HOOKS") == "1" {
-			os.Setenv("FLEET_RUN", id)
+			if err := os.Setenv("FLEET_RUN", id); err != nil {
+				return err
+			}
 		}
 		if provider == "claude" {
 			args = append([]string{provider, "--settings", HookConfig(provider)}, args[1:]...)

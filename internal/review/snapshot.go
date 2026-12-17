@@ -12,6 +12,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/jasoncarey/jmux/internal/cleanup"
 	"github.com/jasoncarey/jmux/internal/command"
 	"github.com/jasoncarey/jmux/internal/repo"
 )
@@ -152,7 +153,7 @@ func readFiles(ctx context.Context, dir string, paths []string, budget int) ([]f
 	if err != nil {
 		return nil, err
 	}
-	defer root.Close()
+	defer cleanup.Close(root)
 	files := []file{}
 	for _, path := range paths {
 		if err := ctx.Err(); err != nil {
@@ -197,7 +198,7 @@ func readFile(root *os.Root, path string, budget int) (file, error) {
 		if err != nil {
 			return f, err
 		}
-		defer fd.Close()
+		defer cleanup.Close(fd)
 		data, err = io.ReadAll(io.LimitReader(fd, int64(budget)+1))
 		if err != nil {
 			return f, err

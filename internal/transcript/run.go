@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 
+	"github.com/jasoncarey/jmux/internal/cleanup"
 	"github.com/jasoncarey/jmux/internal/repo"
 	"github.com/jasoncarey/jmux/internal/store"
 )
@@ -54,7 +55,7 @@ func list(db *store.DB, path, task, query string) error {
 	if err != nil {
 		return err
 	}
-	defer rows.Close()
+	defer cleanup.Close(rows)
 	for rows.Next() {
 		var id int64
 		var task, provider, updated, session string

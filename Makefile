@@ -1,4 +1,4 @@
-.PHONY: build test integration verify fmt-check
+.PHONY: build test integration verify fmt-check lint
 
 build:
 	go build -o bin/jmux ./cmd/jmux
@@ -14,5 +14,16 @@ fmt-check:
 	@files="$$(gofmt -l cmd internal)" || exit 1; \
 	if [ -n "$$files" ]; then echo "Run gofmt on $$files"; exit 1; fi
 
-verify: fmt-check test integration
+data_home := $(or $(XDG_DATA_HOME),$(HOME)/.local/share)
+node_bin := $(lastword $(wildcard $(data_home)/nvm/v*/bin))
+lint_path := $(PATH):$(data_home)/nvim/mason/bin$(addprefix :,$(node_bin))
+
+lint:
+	@export PATH="$(lint_path)"; \
+	golangci-lint run ./... && \
+	ruff check --no-cache integration && \
+	pyright integration && \
+	markdownlint-cli2 '*.md'
+
+verify: fmt-check lint test integration
 	go mod verify

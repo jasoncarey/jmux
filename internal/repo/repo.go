@@ -1,3 +1,4 @@
+// Package repo resolves physical Git worktree roots, commits and merge bases.
 package repo
 
 import (

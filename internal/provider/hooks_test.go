@@ -11,14 +11,24 @@ import (
 	"github.com/jasoncarey/jmux/internal/store"
 )
 
-func TestLifecycle(t *testing.T) {
-	t.Setenv("JMUX_STATE_DIR", t.TempDir())
+func openHookDB(t *testing.T) *store.DB {
+	t.Helper()
+	t.Setenv("JMUX_STATE_DIR", filepath.Join(t.TempDir(), "state"))
 	db, err := store.Open()
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer db.Close()
-	_, err = db.Exec("INSERT INTO runs(id,state) VALUES('abc','unconfirmed')")
+	t.Cleanup(func() {
+		if err := db.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	return db
+}
+
+func TestLifecycle(t *testing.T) {
+	db := openHookDB(t)
+	_, err := db.Exec("INSERT INTO runs(id,state) VALUES('abc','unconfirmed')")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -58,13 +68,8 @@ func TestLifecycle(t *testing.T) {
 }
 
 func TestTranscriptCaptureBoundaries(t *testing.T) {
-	t.Setenv("JMUX_STATE_DIR", filepath.Join(t.TempDir(), "state"))
 	t.Setenv("CODEX_HOME", t.TempDir())
-	db, err := store.Open()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close()
+	db := openHookDB(t)
 	if _, err := db.Exec("INSERT INTO runs(id,provider,state) VALUES('abc','codex','unconfirmed')"); err != nil {
 		t.Fatal(err)
 	}
@@ -119,12 +124,7 @@ func TestTranscriptCaptureBoundaries(t *testing.T) {
 }
 
 func TestMalformedTranscriptPathDoesNotLoseReply(t *testing.T) {
-	t.Setenv("JMUX_STATE_DIR", t.TempDir())
-	db, err := store.Open()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close()
+	db := openHookDB(t)
 	if _, err := db.Exec("INSERT INTO runs(id,state) VALUES('abc','working')"); err != nil {
 		t.Fatal(err)
 	}

@@ -1,3 +1,4 @@
+// Package store opens the local SQLite database and initializes its schema.
 package store
 
 import (
@@ -11,6 +12,8 @@ import (
 	"time"
 
 	_ "github.com/mattn/go-sqlite3"
+
+	"github.com/jasoncarey/jmux/internal/cleanup"
 )
 
 type DB struct {
@@ -65,7 +68,7 @@ CREATE TABLE IF NOT EXISTS transcripts (
 CREATE TABLE IF NOT EXISTS check_limits (
  run_id TEXT PRIMARY KEY, seconds INTEGER NOT NULL)`)
 	if err != nil {
-		db.Close()
+		cleanup.Close(db)
 		return nil, err
 	}
 	return &DB{db, root}, nil

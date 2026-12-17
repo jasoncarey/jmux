@@ -8,13 +8,20 @@ import (
 	"os/signal"
 	"syscall"
 	"time"
+
+	"github.com/jasoncarey/jmux/internal/cleanup"
 )
 
 func execute(argv []string, limit time.Duration, log *os.File) (string, int) {
+	failed := func(err error) (string, int) {
+		if _, writeErr := fmt.Fprintln(log, err); writeErr != nil {
+			fmt.Fprintln(os.Stderr, "jmux:", err, "writing check log:", writeErr)
+		}
+		return "failed", 127
+	}
 	exe, err := os.Executable()
 	if err != nil {
-		fmt.Fprintln(log, err)
-		return "failed", 127
+		return failed(err)
 	}
 	signals := make(chan os.Signal, 1)
 	signal.Notify(signals, syscall.SIGINT, syscall.SIGHUP, syscall.SIGTERM)
@@ -24,13 +31,10 @@ func execute(argv []string, limit time.Duration, log *os.File) (string, int) {
 	supervisor.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	lifetime, err := supervisor.StdinPipe()
 	if err != nil {
-		fmt.Fprintln(log, err)
-		return "failed", 127
+		return failed(err)
 	}
-	defer lifetime.Close()
 	if err := supervisor.Start(); err != nil {
-		fmt.Fprintln(log, err)
-		return "failed", 127
+		return failed(err)
 	}
 	done := make(chan int, 1)
 	go func() { done <- waitCode(supervisor) }()
@@ -47,7 +51,7 @@ func execute(argv []string, limit time.Duration, log *os.File) (string, int) {
 		state, code = "interrupted", 130
 	case <-timer.C:
 	}
-	lifetime.Close()
+	cleanup.Close(lifetime)
 	<-done
 	return state, code
 }
@@ -65,7 +69,7 @@ func Supervise(argv []string) int {
 	}
 	parentGone := make(chan struct{})
 	go func() {
-		io.Copy(io.Discard, os.Stdin)
+		_, _ = io.Copy(io.Discard, os.Stdin)
 		close(parentGone)
 	}()
 	done := make(chan int, 1)
@@ -75,17 +79,31 @@ func Supervise(argv []string) int {
 		return code
 	case <-parentGone:
 		group := -cmd.Process.Pid
-		syscall.Kill(group, syscall.SIGTERM)
+		signalGroup(group, syscall.SIGTERM)
 		time.Sleep(300 * time.Millisecond)
-		syscall.Kill(group, syscall.SIGKILL)
+		signalGroup(group, syscall.SIGKILL)
 		return <-done
 	}
 }
 
+func signalGroup(group int, sig syscall.Signal) {
+	if err := syscall.Kill(group, sig); err != nil && err != syscall.ESRCH {
+		fmt.Fprintln(os.Stderr, "jmux: signaling check:", err)
+	}
+}
+
 func waitCode(cmd *exec.Cmd) int {
-	cmd.Wait()
-	if code := cmd.ProcessState.ExitCode(); code >= 0 {
+	err := cmd.Wait()
+	if err == nil {
+		return 0
+	}
+	exit, ok := err.(*exec.ExitError)
+	if !ok {
+		fmt.Fprintln(os.Stderr, "jmux: waiting for check:", err)
+		return 127
+	}
+	if code := exit.ExitCode(); code >= 0 {
 		return code
 	}
-	return 128 + int(cmd.ProcessState.Sys().(syscall.WaitStatus).Signal())
+	return 128 + int(exit.Sys().(syscall.WaitStatus).Signal())
 }

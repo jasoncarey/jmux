@@ -11,6 +11,8 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+
+	"github.com/jasoncarey/jmux/internal/cleanup"
 )
 
 type discovery struct {
@@ -25,7 +27,7 @@ func discover(path string) (discovery, error) {
 	if err != nil {
 		return d, err
 	}
-	defer root.Close()
+	defer cleanup.Close(root)
 	files, err := fs.ReadDir(root.FS(), ".")
 	if err != nil {
 		return d, err
@@ -99,7 +101,7 @@ func (d *discovery) read(root *os.Root, name string, reader *bufio.Reader) error
 	if err != nil {
 		return err
 	}
-	defer f.Close()
+	defer cleanup.Close(f)
 	parse := d.makeTargets
 	switch filepath.Ext(name) {
 	case ".md":
@@ -140,7 +142,7 @@ func (d *discovery) makeTargets(raw, source string) {
 	if !ok || strings.HasPrefix(strings.TrimLeft(rest, ":"), "=") || strings.ContainsAny(targets, "#$=%") {
 		return
 	}
-	for _, name := range strings.Fields(targets) {
+	for name := range strings.FieldsSeq(targets) {
 		d.add("make "+name, source)
 	}
 }

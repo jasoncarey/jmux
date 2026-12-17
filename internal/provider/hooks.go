@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 
+	"github.com/jasoncarey/jmux/internal/cleanup"
 	"github.com/jasoncarey/jmux/internal/store"
 	"github.com/jasoncarey/jmux/internal/transcript"
 )
@@ -73,7 +74,7 @@ func Hook(db *store.DB, id string, in io.Reader) error {
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback()
+	defer cleanup.Rollback(tx)
 	var current turnState
 	var session, provider string
 	var archive transcript.Link
