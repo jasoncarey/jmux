@@ -345,7 +345,7 @@ func (o *overview) providerLabel() string {
 }
 
 func (o *overview) View() tea.View {
-	if a := o.direct; a != nil && !a.blocked && a.view.Content != "" {
+	if a := o.direct; a != nil && a.blocked == nil && a.view.Content != "" {
 		return a.view
 	}
 	w, h := o.width, o.height
@@ -413,8 +413,8 @@ func (o *overview) View() tea.View {
 
 func (o *overview) footer(w int) string {
 	if o.direct != nil {
-		if o.direct.blocked {
-			return paint(w, red, sidebar, "  Input paused · Esc back    "+cmp.Or(o.message, "Check agent pane or sync mode"))
+		if err := o.direct.blocked; err != nil {
+			return paint(w, red, sidebar, "  Input paused · Esc back    "+err.Error())
 		}
 		return paint(w, base, cyan, "  INPUT    Esc back    Enter submit    Ctrl+] send Esc")
 	}

@@ -352,6 +352,13 @@ func TestAgentPanelFitsPrompt(t *testing.T) {
 	}
 }
 
+func TestCleanAgentPaste(t *testing.T) {
+	input := "if ready:\r\n\tprint('作業')\r\n\rnext\x00\x03\x07\x1b\x7f\u009b"
+	if got := cleanAgentPaste(input); got != "if ready:\n\tprint('作業')\n\nnext" {
+		t.Fatalf("paste %q", got)
+	}
+}
+
 func TestAgentTypingWaitsForEcho(t *testing.T) {
 	a := &agentInput{role: "implement"}
 	o := overview{width: 120, height: 30, direct: a, rows: []entry{{session: "api", root: "/repo"}}, detail: details{agentPane: "%1", screen: "ready"}}

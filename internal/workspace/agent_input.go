@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"strings"
 	"time"
+	"unicode"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
@@ -19,7 +20,7 @@ import (
 
 type agentInput struct {
 	pane, role, guard string
-	blocked           bool
+	blocked           error
 	pending           strings.Builder
 	wake              chan struct{}
 	lastSend          time.Time
@@ -56,8 +57,7 @@ func (o *overview) focusAgent(review bool) tea.Cmd {
 	err := o.connectAgent(e, a)
 	diagnostic.Record("agent.focus", start, err, "role", role, "pane", a.pane)
 	if err != nil {
-		a.blocked = true
-		o.message = err.Error()
+		a.blocked = err
 		return nil
 	}
 	o.reviewer = review
@@ -197,7 +197,7 @@ var agentKeys = map[string]string{
 }
 
 func (a *agentInput) key(k tea.KeyPressMsg) tea.Cmd {
-	if a.blocked {
+	if a.blocked != nil {
 		return nil
 	}
 	if k.Text != "" {
@@ -219,31 +219,53 @@ func (a *agentInput) key(k tea.KeyPressMsg) tea.Cmd {
 		key = "C-" + key[5:]
 	}
 	a.flush()
-	if !a.blocked {
+	if a.blocked == nil {
 		a.send("send-keys -t " + a.pane + " " + key)
 	}
 	return nil
 }
 
 func (a *agentInput) flush() {
-	if !a.blocked && a.pending.Len() > 0 {
+	if a.blocked == nil && a.pending.Len() > 0 {
 		a.send("send-keys -t " + a.pane + " -H" + a.pending.String())
 		a.pending.Reset()
 	}
 }
 
+func cleanAgentPaste(text string) string {
+	text = strings.ReplaceAll(text, "\r\n", "\n")
+	return strings.Map(func(r rune) rune {
+		switch r {
+		case '\r', '\n':
+			return '\n'
+		case '\t':
+			return r
+		}
+		if unicode.IsControl(r) {
+			return -1
+		}
+		return r
+	}, text)
+}
+
 func (a *agentInput) paste(text string) {
 	a.flush()
-	if a.blocked || text == "" {
+	text = cleanAgentPaste(text)
+	if a.blocked != nil || text == "" {
 		return
 	}
-	id, err := loadText(clean(text))
+	id, err := loadText(text)
 	if err != nil {
-		a.blocked = true
+		a.blocked = errors.New("could not load paste buffer")
 		return
 	}
-	a.send("paste-buffer -p -d -b " + id + " -t " + a.pane)
-	if a.blocked {
+	action := "paste-buffer -p -r -d -b " + id + " -t " + a.pane
+	if strings.ContainsAny(text, "\n\t") {
+		// tmux -p silently sends ordinary keystrokes if the pane hasn't enabled bracketed paste.
+		action = "if-shell -F -t " + a.pane + " '#{bracket_paste_flag}' { " + action + " } { display-message -p unbracketed }"
+	}
+	a.send(action)
+	if a.blocked != nil {
 		_ = tmux.Run("delete-buffer", "-b", id)
 	}
 }
@@ -257,8 +279,11 @@ func (a *agentInput) send(action string) {
 	cmd.Stdin = strings.NewReader(fmt.Sprintf("if-shell -F -t %s '%s' { %s } { display-message -p blocked }\n", a.pane, a.guard, action))
 	out, err := cmd.Output()
 	if err != nil || len(out) != 0 {
-		a.blocked = true
-		diagnostic.Record("agent.blocked", time.Time{}, errors.New("input stopped"), "pane", a.pane)
+		a.blocked = errors.New("check agent pane or sync mode")
+		if string(out) == "unbracketed\n" {
+			a.blocked = errors.New("tabs and newlines require bracketed paste")
+		}
+		diagnostic.Record("agent.blocked", time.Time{}, a.blocked, "pane", a.pane)
 		return
 	}
 	a.lastSend = time.Now()

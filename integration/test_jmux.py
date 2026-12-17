@@ -1086,6 +1086,42 @@ esac
         self.wait(received.exists)
         self.assertEqual(received.read_text(), "input only this\n")
 
+    def test_preview_agent_paste(self):
+        fake = self.home / "bin/claude"
+        fake.write_text(r'''#!/usr/bin/env python3
+import os, pathlib, tty
+tty.setraw(0)
+os.write(1, b"\x1b[?2004hready")
+with (pathlib.Path.home() / "paste").open("wb", buffering=0) as output:
+    while data := os.read(0, 4096):
+        output.write(data)
+''')
+        self.preview()
+        os.write(self.fd, b"i")
+        self.wait(lambda: "INPUT" in self.read())
+        main = self.preview_panes()["implement"]
+        self.wait_ready(main)
+        self.assertEqual(self.tmux("display", "-p", "-t", main, "#{bracket_paste_flag}"), "1")
+        start, end = b"\x1b[200~", b"\x1b[201~"
+        code = "if ready:\n\tprint('café')\n\n".encode()
+        os.write(self.fd, start + code + b"\x03\x07\x1b\x7f" + end)
+        received = self.home / "paste"
+        self.wait(lambda: received.exists() and received.read_bytes().endswith(end))
+        self.assertEqual(received.read_bytes(), start + code + end)
+        self.assertNotIn("café", (Path(self.socket).parent / "events.jsonl").read_text())
+
+    def test_preview_unbracketed_multiline_paste(self):
+        self.preview()
+        os.write(self.fd, b"i")
+        self.wait(lambda: "INPUT" in self.read())
+        main = self.preview_panes()["implement"]
+        self.wait_ready(main)
+        os.write(self.fd, b"\x1b[200~input first\ninput second\x1b[201~")
+        self.wait(lambda: "bracketed paste" in self.read())
+        self.assertNotIn("input first", self.tmux("capture-pane", "-p", "-t", main))
+        self.assertFalse((self.home / "input-claude").exists())
+        self.assertEqual(self.tmux("list-buffers"), "")
+
     def test_preview_agent_input(self):
         (self.repo / "file.txt").write_text("one")
         self.preview()

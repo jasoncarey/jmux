@@ -378,11 +378,11 @@ func (o *overview) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return o, nil
 	case agentFrame:
-		if o.direct != k.owner || k.owner.blocked {
+		if o.direct != k.owner || k.owner.blocked != nil {
 			return o, nil
 		}
 		if k.err != nil {
-			o.direct.blocked = true
+			o.direct.blocked = k.err
 			return o, nil
 		}
 		o.detail.screen = k.screen
