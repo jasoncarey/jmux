@@ -9,7 +9,7 @@ import (
 )
 
 func (m *sideModel) multiline() bool {
-	return m.mode == "bug fix" || m.mode == "instruction"
+	return m.mode == "instruction"
 }
 
 // Row offsets refer to the original input. Wrapping never adds bytes to the prompt.
@@ -150,20 +150,11 @@ func (m *sideModel) descriptionView() tea.View {
 	label, hint, _ := m.footer()
 	lines := make([]string, 0, m.height)
 	add := func(fg shade, s string) { lines = append(lines, paint(w, fg, sidebar, "  "+s)) }
-	title := "Delegate task"
-	if m.mode == "bug fix" {
-		title = "Bug fix"
-	}
-	add(bright, title+"  /  "+m.target.groupName())
+	add(bright, "Delegate task  /  "+m.target.groupName())
 	add(rule, strings.Repeat("─", w-4))
 	if d.top == 7 {
-		if m.mode == "bug fix" {
-			add(ink, providerName(m.agent)+"  ·  New worktree")
-			add(muted, "Reproduce the bug, add a test, fix it, run checks and draft a PR.")
-		} else {
-			add(ink, "Branch  "+m.branch)
-			add(muted, "The agent will run checks and draft a pull request for review.")
-		}
+		add(ink, "Branch  "+m.branch)
+		add(muted, "The agent will run checks and draft a pull request for review.")
 		add(ink, "")
 	}
 	add(cyan, label)

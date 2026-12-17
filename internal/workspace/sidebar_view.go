@@ -142,19 +142,15 @@ func (m *sideModel) panel() []string {
 		return m.target.taskPanel()
 	case "setup":
 		return []string{"Edit setup", "", "  " + m.edit.Layout, "", m.edit.appNames(), "", "  1   Add shell", "  2   Add Neovim", "  3   Add Claude", "  4   Add Codex", "", "  ⌫   Remove last pane", "  Tab Change layout", "", "  Enter to name and save"}
-	case "fix branch":
-		return []string{m.target.groupName(), "", "Name the new branch to create from origin/HEAD.", "For example, fix/short-description", "", m.instruction}
 	case "branch":
 		p := m.presets[m.choice]
 		return []string{m.target.groupName(), "", p.Name, p.appNames(), "", "Start from origin/HEAD"}
-	case "send fix":
+	case "send":
 		review := "Manual review"
 		if m.autoReview {
 			review = "Auto review with " + providerName(otherAgent(m.agent)) + " after checks and handoff."
 		}
-		return []string{"Send to " + providerName(m.agent) + "?", m.target.groupName(), "Branch  " + m.branch, "", review, "", m.instruction, "", "Reproduce and add a test.", "Fix, run checks and draft PR.", "Stop before committing."}
-	case "send":
-		return []string{"Send to " + providerName(m.agent) + "?", m.target.groupName(), m.branch, "", m.instruction, "", "New worktree · one agent", "Ask for checks and a PR draft.", "Stop before publishing."}
+		return []string{"Send to " + providerName(m.agent) + "?", m.target.groupName(), "Branch  " + m.branch, review, "", m.instruction, "", "Ask for checks and a PR draft.", "Stop before publishing."}
 	case "review":
 		return []string{"Ask " + providerName(otherAgent(cmp.Or(m.target.job.Provider, m.agent))) + " to review?", m.target.path, "", "Start a separate agent to review the working tree and branch. Ask for findings only."}
 	}
@@ -178,9 +174,6 @@ func (m *sideModel) footer() (string, string, string) {
 	case "worktrees":
 		n := m.menu.current()
 		hint := "↑ ↓  Move    Esc  Back"
-		if n.key == "bug" {
-			return "Enter  Describe the bug", hint, providerName(m.agent) + " · New worktree · Checks and PR draft"
-		}
 		if n.removableWorktree() {
 			hint = "d  Remove    Esc  Back"
 		}
@@ -190,10 +183,6 @@ func (m *sideModel) footer() (string, string, string) {
 			return "Enter  Choose preset", "↑ ↓  Move    Esc  Back", m.target.groupName() + "  /  New worktree"
 		}
 		return "Enter  Choose preset", "↑ ↓  Move    Esc  Back", m.menu.current().path
-	case "bug fix":
-		return "Describe the bug", "Enter  Name branch    Esc  Back", m.target.root
-	case "fix branch":
-		return "Branch name", "Enter  Preview    Esc  Edit bug", m.target.root
 	case "branch":
 		return "New branch · " + m.target.groupName(), "Enter to launch · Esc back", m.target.path
 	case "task branch":
@@ -213,9 +202,9 @@ func (m *sideModel) footer() (string, string, string) {
 		return "Remove tree + session? yes", "Type yes to confirm", m.target.path
 	case "rename":
 		return "Rename session", "Enter rename · Esc cancel", m.target.session
-	case "send fix":
-		return "y  Send     n  Cancel", "r  Toggle review   Esc  Edit branch", ""
-	case "review", "send":
+	case "send":
+		return "y  Send     n  Cancel", "r  Toggle review   Esc  Edit task", ""
+	case "review":
 		return "y  Send     n  Cancel", "Esc back", ""
 	case "help", "note", "setup":
 		return "Esc  Back", "", ""
@@ -244,10 +233,6 @@ func (m *sideModel) heading() string {
 		return "  " + m.menu.current().groupName() + "  /  Worktrees"
 	case "presets":
 		return "  Session preset"
-	case "fix branch":
-		return "  Bug fix  /  Branch"
-	case "send fix":
-		return "  Bug fix  /  Confirm"
 	case "note":
 		return "  Task progress"
 	case "error":

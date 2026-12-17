@@ -158,7 +158,7 @@ func TestSessionMenu(t *testing.T) {
 		t.Fatal(m.menu.rows)
 	}
 	m.menuKey("enter")
-	if len(m.menu.rows) != 4 || m.menu.rows[2].session != "studio" || m.menu.rows[3].branch != "feat/会話" {
+	if len(m.menu.rows) != 3 || m.menu.rows[0].label != "New worktree" || m.menu.rows[1].session != "studio" || m.menu.rows[2].branch != "feat/会話" {
 		t.Fatal(m.menu.rows)
 	}
 	m.menuKey("enter")
@@ -166,7 +166,6 @@ func TestSessionMenu(t *testing.T) {
 		t.Fatal(m.menu.current())
 	}
 	m.menuKey("esc")
-	m.menuKey("j")
 	m.menuKey("j")
 	m.menuKey("j")
 	m.menuKey("enter")
@@ -189,35 +188,21 @@ func TestSessionMenu(t *testing.T) {
 	}
 }
 
-func TestBugFixMenu(t *testing.T) {
+func TestWorktreeMenuMouse(t *testing.T) {
 	m := sampleSidebar()
 	m.popup, m.agent, m.width = true, "claude", 70
 	m.menu.repo = item{root: "/api", path: "/wt"}
 	m.menuPage("worktrees", "")
-	screen := ansi.Strip(m.View().Content)
-	if len(m.menu.rows) < 2 || m.menu.rows[0].label != "New worktree" || m.menu.rows[1].label != "Bug fix" || strings.Contains(screen, "t  Bug fix") {
-		t.Fatal(screen)
-	}
-	m.menuKey("t")
-	if m.mode != "worktrees" {
-		t.Fatal("t still starts a bug fix")
+	if m.menu.current().removableWorktree() {
+		t.Fatal("new worktree is removable")
 	}
 	m.Update(tea.MouseWheelMsg{Button: tea.MouseWheelDown})
-	m.menuKey("d")
-	if m.mode != "worktrees" || m.menu.current().label != "Bug fix" || strings.Contains(ansi.Strip(m.View().Content), "d  Remove") {
-		t.Fatal("bug fix treated as a removable worktree")
+	if m.menu.current().session != "studio" {
+		t.Fatal(m.menu.current())
 	}
-	m.menuKey("enter")
-	if m.mode != "bug fix" || m.target.path != "/wt" {
-		t.Fatal(m.mode, m.target)
-	}
-	m.key(tea.KeyPressMsg{Code: tea.KeyEsc})
-	if m.mode != "worktrees" || m.menu.current().label != "Bug fix" {
-		t.Fatal("lost selection when returning from bug fix")
-	}
-	m.Update(tea.MouseClickMsg{X: 8, Y: m.bodyTop() + 1, Button: tea.MouseLeft})
-	if m.mode != "bug fix" {
-		t.Fatal("second row did not open bug fix")
+	m.Update(tea.MouseClickMsg{X: 8, Y: m.bodyTop(), Button: tea.MouseLeft})
+	if m.mode != "presets" || !m.menu.newTree {
+		t.Fatal("first row did not open preset selection")
 	}
 }
 
@@ -289,29 +274,10 @@ func TestSidebarScrolling(t *testing.T) {
 	}
 }
 
-func TestBugFixBranch(t *testing.T) {
-	m := sampleSidebar()
-	m.mode, m.input = "bug fix", "Fix totals"
-	m.submit()
-	if m.mode != "fix branch" || m.input != "" || m.branch != "" || m.instruction != "Fix totals" {
-		t.Fatal(m.mode, m.input, m.branch, m.instruction)
-	}
-	m.input = "fix/totals"
-	m.key(tea.KeyPressMsg{Code: tea.KeyEsc})
-	if m.mode != "bug fix" || m.input != "Fix totals" {
-		t.Fatal(m.mode, m.input)
-	}
-	m.typeText(" on refunds")
-	m.submit()
-	if m.mode != "fix branch" || m.input != "fix/totals" || m.instruction != "Fix totals on refunds" {
-		t.Fatal(m.mode, m.input, m.instruction)
-	}
-}
-
-func TestBugFixReviewOptIn(t *testing.T) {
+func TestTaskReviewOptIn(t *testing.T) {
 	m := sampleSidebar()
 	m.agent = "claude"
-	m.mode, m.instruction, m.branch = "send fix", "Fix totals", "fix/totals"
+	m.mode, m.instruction, m.branch = "send", "Update totals", "feat/totals"
 	if m.autoReview {
 		t.Fatal("unexpected opt in")
 	}
@@ -320,14 +286,13 @@ func TestBugFixReviewOptIn(t *testing.T) {
 		t.Fatal(ansi.Strip(m.View().Content))
 	}
 	m.key(tea.KeyPressMsg{Code: tea.KeyEsc})
-	if m.mode != "fix branch" || m.input != "fix/totals" || !m.autoReview {
-		t.Fatal("lost branch or review choice while editing")
+	if m.mode != "instruction" || m.input != "Update totals" || !m.autoReview {
+		t.Fatal("lost instructions or review choice while editing")
 	}
-	m.key(tea.KeyPressMsg{Code: tea.KeyEsc})
-	m.key(tea.KeyPressMsg{Code: tea.KeyEsc})
-	m.menuKey("enter")
-	if m.mode != "bug fix" || m.autoReview || m.branch != "" || m.input != "" {
-		t.Fatal("previous task leaked into another bug fix")
+	m.submit()
+	m.panelKey("r")
+	if m.autoReview {
+		t.Fatal("could not return to manual review")
 	}
 }
 
@@ -424,7 +389,7 @@ func TestPopupPresetsAndInputs(t *testing.T) {
 		}
 	}
 	m.target = m.current()
-	for _, mode := range []string{"presets", "task branch", "instruction", "rename", "name", "working", "error", "fix branch", "send fix", "note"} {
+	for _, mode := range []string{"presets", "task branch", "instruction", "rename", "name", "working", "error", "send", "review", "note"} {
 		m.mode = mode
 		for _, width := range []int{18, 36, 70} {
 			m.width = width

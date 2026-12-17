@@ -96,7 +96,7 @@ func savePreset(root string, presets []preset, p preset) ([]preset, int, error) 
 	return next, idx, nil
 }
 
-func (n sideNode) validateFixBranch(branch string) error {
+func (n sideNode) validateTaskBranch(branch string) error {
 	if branch == "" {
 		return errors.New("enter a branch name")
 	}
@@ -114,10 +114,10 @@ func (n sideNode) validateFixBranch(branch string) error {
 }
 
 type launch struct {
-	node                       sideNode
-	preset                     preset
-	branch, instruction        string
-	review, bugFix, autoReview bool
+	node                sideNode
+	preset              preset
+	branch, instruction string
+	review, autoReview  bool
 }
 
 func (l launch) start(db *store.DB, client, side string) error {
@@ -180,16 +180,10 @@ func (l launch) start(db *store.DB, client, side string) error {
 		}
 		assignment = role + ":" + id
 		prompt = "Task " + id + ". " + l.instruction + "\n"
-		if l.bugFix {
-			prompt += "Reproduce the bug and add a regression test that fails before the fix. Make the smallest appropriate fix. " +
-				"Use jmux inspect to find checks. Run the regression test and relevant project checks after the fix. " +
-				"Resolve failures within scope. If blocked, report the blocker and what remains unverified. "
-		}
 		prompt += "Run checks from the worktree root through jmux check -- CMD. " +
-			"Save a concise handoff with the cause, changes, commands and outcomes via jmux task handoff " + id + " --stdin. "
+			"Save a concise handoff with changes, commands and outcomes via jmux task handoff " + id + " --stdin. "
 		if l.autoReview {
-			prompt += "Verify the final changes with jmux check, including the regression test directly or in a broader suite. " +
-				"Once all checks on the final changes pass, append --review to that handoff command to launch independent review. Omit --review if blocked. "
+			prompt += "Once all checks on the final changes pass, append --review to that handoff command to launch independent review. Omit --review if blocked. "
 		}
 		prompt += "Draft a PR title and description for my review. Stop before committing, pushing or publishing."
 	}

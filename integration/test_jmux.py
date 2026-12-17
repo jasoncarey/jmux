@@ -843,9 +843,10 @@ print('{"findings":[]}')"""
         before = self.tmux("capture-pane", "-pt", pane)
         self.popup_text("Pinned repositories", b"\x01n")
         self.assertEqual(self.tmux("capture-pane", "-pt", pane), before)
-        options = self.popup_text("Bug fix", b"\r")
-        self.assertLess(options.index("New worktree"), options.index("Bug fix"))
-        self.popup_text("Describe the bug", b"\x1b[B\r")
+        options = self.popup_text("home", b"\r")
+        self.assertIn("New worktree", options)
+        self.assertNotIn("Bug fix", options)
+        self.popup_text("Classic", b"\r")
         self.assertEqual(self.tmux("capture-pane", "-pt", pane), before)
         self.popup_text("Worktrees", b"\x1b")
         self.popup_text("Pinned repositories", b"\x1b")
@@ -894,7 +895,7 @@ print('{"findings":[]}')"""
         self.assertNotIn("closed", screen())
         (tree / "native").unlink()
         self.popup_text("Pinned repositories", b"n")
-        self.popup_text("feat/rail", b"\rjjj")
+        self.popup_text("feat/rail", b"\rjj")
         os.write(self.fd, b"dyes\r")
         self.wait(lambda: not tree.exists())
 
@@ -923,7 +924,7 @@ print('{"findings":[]}')"""
         self.assertNotIn("storefront", screen())
         trees = self.popup_text("refunds", b"\r")
         self.assertNotIn("home · main", trees)
-        self.popup_text("Classic", b"jjj\r")
+        self.popup_text("Classic", b"jj\r")
         os.write(self.fd, b"\r")
         target = "storefront/some tree"
         self.wait(lambda: self.tmux("list-clients", "-F", "#{session_name}") == target)
@@ -932,36 +933,32 @@ print('{"findings":[]}')"""
         self.wait_ready(target + ":claude")
         self.wait(lambda: "refunds" in screen())
         self.popup_text("Pinned repositories", b"\x01n")
-        os.write(self.fd, b"j\rjj\r")
+        os.write(self.fd, b"j\rj\r")
         self.wait(lambda: self.tmux("list-clients", "-F", "#{session_name}") == "home")
         self.assertEqual(len(self.tmux("list-sessions").splitlines()), 2)
 
-    def test_sidebar_bug_fix(self):
+    def test_sidebar_task_branch(self):
         pane = self.sidebar()
-        self.popup_text("Pinned repositories", b"n")
-        self.popup_text("Ctrl+J", b"\rj\r")
-        extra = "Check partial refunds on invoices with multiple items and different currencies."
-        self.popup_text("currencies.", b"Refunds round down\n" + extra.encode())
-        self.popup_text("Branch name", b"\r")
+        self.popup_text("Task branch", b"t")
         self.popup_text("enter a branch name", b"\r")
         self.popup_text("valid branch name", b"bad name\r")
         self.popup_text("already exists", b"\x15main\r")
-        preview = self.popup_text("Send to Claude?", b"\x15fix/refund-rounding\r")
-        self.assertIn("fix/refund-rounding", preview)
-        self.assertFalse((self.home / "dev/wt/api/fix-refund-rounding").exists())
-        self.assertEqual(self.tmux("list-sessions", "-F", "#{session_name}"), "home")
+        self.popup_text("Ctrl+J", b"\x15feat/totals\r")
+        extra = "Check partial refunds on invoices with multiple items and different currencies."
+        self.popup_text("currencies.", b"Update totals\n" + extra.encode())
+        preview = self.popup_text("Send to Claude?", b"\r")
+        self.assertIn("feat/totals", preview)
+        self.assertFalse((self.home / "dev/wt/api/feat-totals").exists())
         os.write(self.fd, b"y")
-        self.wait(lambda: (self.home / "args-claude").exists())
+        self.wait_ready_after_launch("api/feat-totals")
         prompt, = json.loads((self.home / "args-claude").read_text())
-        for phrase in ("Refunds round down\n" + extra, "regression test", "jmux check", "jmux task handoff",
-                       "Draft a PR", "Stop before committing"):
+        for phrase in ("Update totals\n" + extra, "jmux check", "jmux task handoff", "Draft a PR", "Stop before committing"):
             self.assertIn(phrase, prompt)
+        self.assertNotIn("--review", prompt)
+        self.assertNotIn("JMUX_ASSIGNMENT=", self.tmux("show-environment", "-t", "api/feat-totals"))
         self.assertEqual(self.tmux("list-clients", "-F", "#{pane_id}"), pane)
-        self.wait(lambda: "Refunds round down" in self.tmux("capture-pane", "-pt", pane))
-        session = "api/fix-refund-rounding"
-        tree = self.home / "dev/wt/api/fix-refund-rounding"
-        self.assertEqual(self.cmd("git", "branch", "--show-current", cwd=tree), "fix/refund-rounding")
-        self.assertNotIn("JMUX_ASSIGNMENT=", self.tmux("show-environment", "-t", session))
+        tree = self.home / "dev/wt/api/feat-totals"
+        self.assertEqual(self.cmd("git", "branch", "--show-current", cwd=tree), "feat/totals")
 
     def task_command(self, worker, *args, expected=0):
         def output():
@@ -1014,22 +1011,23 @@ print('{"findings":[]}')"""
         def screen():
             return self.tmux("capture-pane", "-pt", pane)
 
-        self.popup_text("Pinned repositories", b"n")
-        self.popup_text("Send to Claude?", b"\rj\rFix totals\rbug/totals\r")
+        self.popup_text("Task branch", b"t")
+        self.popup_text("Send to Claude?", b"feat/totals\rUpdate totals\r")
         self.popup_text("Auto review with Codex", b"r")
         os.write(self.fd, b"y")
         self.wait(lambda: (self.home / "args-claude").exists())
         prompt, = json.loads((self.home / "args-claude").read_text())
         task = prompt.split()[1].rstrip(".")
         self.assertIn("--review", prompt)
-        session = "api/bug-totals"
+        self.assertNotIn("regression test", prompt)
+        session = "api/feat-totals"
         worker = self.tmux("display", "-pt", session + ":", "#{pane_id}")
         tree = Path(self.tmux("display", "-pt", worker, "#{session_path}"))
 
         def run(*args, expected=0):
             self.task_command(worker, *args, expected=expected)
 
-        self.wait(lambda: "Fix totals" in screen())
+        self.wait(lambda: "Update totals" in screen())
         self.popup_text("No recorded checks", b"G\r")
         self.event(worker, "UserPromptSubmit")
         self.event(worker, "Stop", last_assistant_message="All tests passed")
@@ -1047,12 +1045,12 @@ print('{"findings":[]}')"""
         self.popup_text("failed")
         self.wait(lambda: "Check failed" in " ".join(screen().split()))
         sidebar = screen().expandtabs()
-        for label in ("bug/totals", "Claude", "Fix totals"):
+        for label in ("feat/totals", "Claude", "Update totals"):
             self.assertRegex(sidebar, label + r" +working")
         self.assertEqual(sidebar.count("failed"), 1)
         self.assertIn("1 check alert", sidebar)
         self.event(worker, "Stop")
-        self.wait(lambda: "Fix totals blocked" in " ".join(screen().split()))
+        self.wait(lambda: "Update totals blocked" in " ".join(screen().split()))
         self.assertIn("1 needs me", screen())
         self.event(worker, "UserPromptSubmit")
         (tree / "fixed").write_text("fix")

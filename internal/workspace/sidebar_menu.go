@@ -96,7 +96,6 @@ func repoOptions(trees map[string]item) []sideNode {
 func (d sideData) treeOptions(repo item) []sideNode {
 	rows := []sideNode{
 		{item: repo, key: "new", label: "New worktree", mark: "+", color: green},
-		{item: repo, key: "bug", label: "Bug fix", detail: "background", mark: "✳", color: purple},
 	}
 	live := map[string]bool{}
 	for _, n := range d.nodes {
@@ -125,7 +124,7 @@ func (d sideData) treeOptions(repo item) []sideNode {
 }
 
 func (n sideNode) removableWorktree() bool {
-	return n.key != "new" && n.key != "bug" && n.linked()
+	return n.key != "new" && n.linked()
 }
 
 func (m *sideModel) menuKey(key string) tea.Cmd {
@@ -161,11 +160,6 @@ func (m *sideModel) menuKey(key string) tea.Cmd {
 			m.menuPage("worktrees", "")
 		case "worktrees":
 			m.target = n
-			if n.key == "bug" {
-				m.branch, m.instruction, m.autoReview = "", "", false
-				m.mode = "bug fix"
-				return nil
-			}
 			if n.session != "" {
 				return m.run("visit")
 			}

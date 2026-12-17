@@ -230,7 +230,7 @@ func (m *sideModel) update(msg tea.Msg) tea.Cmd {
 
 func (m *sideModel) typing() bool {
 	switch m.mode {
-	case "search", "name", "branch", "bug fix", "fix branch", "task branch", "instruction", "close", "remove", "rename":
+	case "search", "name", "branch", "task branch", "instruction", "close", "remove", "rename":
 		return true
 	}
 	return false
@@ -289,20 +289,9 @@ func (m *sideModel) key(k tea.KeyPressMsg) tea.Cmd {
 		case "send":
 			m.mode, m.input, m.caret, m.scroll = "instruction", m.instruction, len(m.instruction), 0
 			return nil
-		case "send fix":
-			m.mode, m.input, m.scroll = "fix branch", m.branch, 0
-			return nil
-		case "fix branch":
-			m.branch, m.input, m.mode = m.input, m.instruction, "bug fix"
-			m.caret = len(m.input)
-			return nil
 		case "branch":
 			m.input = ""
 			m.menuPage("presets", "")
-			return nil
-		case "bug fix":
-			m.input, m.caret = "", 0
-			m.menuPage("worktrees", "bug")
 			return nil
 		}
 		if m.mode == "search" || m.mode == "" && m.query != "" {
@@ -444,9 +433,9 @@ func (m *sideModel) panelKey(key string) tea.Cmd {
 		}
 	}
 	switch m.mode {
-	case "send", "send fix", "review":
+	case "send", "review":
 		m.scroll = 0
-		if key == "r" && m.mode == "send fix" {
+		if key == "r" && m.mode == "send" {
 			m.autoReview = !m.autoReview
 		}
 		if key == "y" {
@@ -487,13 +476,11 @@ func (m *sideModel) submit() tea.Cmd {
 	if m.multiline() {
 		m.caret = 0
 	}
-	if m.mode == "fix branch" {
-		if err := m.target.validateFixBranch(val); err != nil {
+	if m.mode == "task branch" {
+		if err := m.target.validateTaskBranch(val); err != nil {
 			m.message = err.Error()
 			return nil
 		}
-		m.branch, m.input, m.mode = val, "", "send fix"
-		return nil
 	}
 	m.input = ""
 	if m.mode == "search" {
@@ -523,8 +510,6 @@ func (m *sideModel) submit() tea.Cmd {
 	case "branch":
 		m.branch = val
 		return m.run("new")
-	case "bug fix":
-		m.instruction, m.input, m.mode = val, m.branch, "fix branch"
 	case "task branch":
 		m.branch, m.mode = val, "instruction"
 	case "instruction":
@@ -544,11 +529,6 @@ func (m *sideModel) submit() tea.Cmd {
 func (m *sideModel) run(action string) tea.Cmd {
 	n, side, db := m.target, m.pane, m.db
 	l := launch{node: n, preset: m.presets[m.choice]}
-	if action == "send fix" {
-		action = "send"
-		l.bugFix = true
-		l.autoReview = m.autoReview
-	}
 	if action == "new" || action == "send" {
 		l.branch = m.branch
 	}
@@ -558,7 +538,7 @@ func (m *sideModel) run(action string) tea.Cmd {
 			l.review = true
 			agent = otherAgent(cmp.Or(n.job.Provider, agent))
 		} else {
-			l.instruction = m.instruction
+			l.instruction, l.autoReview = m.instruction, m.autoReview
 		}
 		l.preset = preset{"Task", "tiled", []string{agent}}
 	}
