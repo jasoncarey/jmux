@@ -4,19 +4,23 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
+	"os"
 
 	"github.com/jasoncarey/jmux/internal/store"
+	"github.com/jasoncarey/jmux/internal/transcript"
 )
 
 type event struct {
-	Name    string `json:"hook_event_name"`
-	Session string `json:"session_id"`
-	Agent   string `json:"agent_id"`
-	Turn    string `json:"turn_id"`
-	Tool    string `json:"tool_use_id"`
-	Source  string `json:"source"`
-	Reason  string `json:"reason"`
+	Name       string          `json:"hook_event_name"`
+	Session    string          `json:"session_id"`
+	Agent      string          `json:"agent_id"`
+	Turn       string          `json:"turn_id"`
+	Tool       string          `json:"tool_use_id"`
+	Source     string          `json:"source"`
+	Reason     string          `json:"reason"`
+	Transcript json.RawMessage `json:"transcript_path"`
 }
 
 func (e event) tracked() bool {
@@ -28,6 +32,10 @@ func (e event) tracked() bool {
 	default:
 		return e.Agent == ""
 	}
+}
+
+func (e event) capturesTranscript() bool {
+	return e.Name == "Stop" || e.Name == "SessionEnd" || e.Name == "SessionStart" && e.Source == "clear"
 }
 
 func (e event) updatePermissions(previous string) (string, bool) {
@@ -66,8 +74,12 @@ func Hook(db *store.DB, id string, in io.Reader) error {
 		return err
 	}
 	defer tx.Rollback()
-	var state, session, turn, tool string
-	err = tx.QueryRow(`SELECT state,ifnull(conversation,''),ifnull(turn,''),ifnull(tool,'') FROM runs WHERE id=? AND command IS NULL`, id).Scan(&state, &session, &turn, &tool)
+	var state, session, turn, tool, provider string
+	var archive transcript.Link
+	err = tx.QueryRow(`SELECT state,ifnull(conversation,''),ifnull(turn,''),ifnull(tool,''),
+ ifnull(provider,''),ifnull(a.path,''),ifnull(a.task,'')
+ FROM runs LEFT JOIN transcript_runs a ON a.run_id=runs.id
+ WHERE id=? AND command IS NULL`, id).Scan(&state, &session, &turn, &tool, &provider, &archive.Path, &archive.Task)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}
@@ -76,6 +88,19 @@ func Hook(db *store.DB, id string, in io.Reader) error {
 	}
 	replacement := e.Name == "SessionStart" && (e.Source == "clear" || e.Source == "resume")
 	if session != "" && e.Session != session && !replacement {
+		return nil
+	}
+	commit := func() error {
+		if err := tx.Commit(); err != nil {
+			return err
+		}
+		var path string
+		if archive.Task == "" || !e.capturesTranscript() || json.Unmarshal(e.Transcript, &path) != nil {
+			return nil
+		}
+		if err := archive.Capture(db, provider, e.Session, path); err != nil {
+			fmt.Fprintf(os.Stderr, "jmux: transcript: %q\n", err.Error())
+		}
 		return nil
 	}
 	switch e.Name {
@@ -94,7 +119,7 @@ func Hook(db *store.DB, id string, in io.Reader) error {
 			if _, err = tx.Exec("DELETE FROM runs WHERE id=?", id); err != nil {
 				return err
 			}
-			return tx.Commit()
+			return commit()
 		}
 		state = "unconfirmed"
 		e.Turn = ""
@@ -136,7 +161,7 @@ func Hook(db *store.DB, id string, in io.Reader) error {
 	if err != nil {
 		return err
 	}
-	return tx.Commit()
+	return commit()
 }
 
 func HookConfig(provider string) string {

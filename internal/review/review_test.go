@@ -64,14 +64,26 @@ func TestUntracked(t *testing.T) {
 	if err := os.Symlink("../missing", filepath.Join(dir, "link")); err != nil {
 		t.Fatal(err)
 	}
-	files, err := readFiles(t.Context(), dir, "binary\x00link\x00", 100)
+	files, err := readFiles(t.Context(), dir, []string{"binary", "link"}, 100)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(files) != 2 || files[0].Mode != "100755" || files[0].Content != "/w==" || files[0].Encoding != "base64" || files[1].Mode != "120000" || files[1].Content != "../missing" {
 		t.Fatalf("got %+v", files)
 	}
-	if _, err := readFiles(t.Context(), dir, "binary\x00", 0); err == nil {
+	if _, err := readFiles(t.Context(), dir, []string{"binary"}, 0); err == nil {
 		t.Fatal("oversized file accepted")
+	}
+}
+
+func TestLocalPaths(t *testing.T) {
+	status := "# stash 1\x00# future header\x00" +
+		"1 .M SC.. 160000 160000 160000 a b new commit\x00" +
+		"1 .M S.M. 160000 160000 160000 a b modified files\x00" +
+		"1 .M S..U 160000 160000 160000 a b extra files\x00" +
+		"? ordinary/file\x00? nested/\x00"
+	paths, dirty, err := localPaths(status)
+	if err != nil || strings.Join(paths, ",") != "ordinary/file" || strings.Join(dirty, ",") != "modified files,extra files" {
+		t.Fatalf("paths %q, dirty %q, error %v", paths, dirty, err)
 	}
 }

@@ -15,6 +15,7 @@ import (
 	"github.com/jasoncarey/jmux/internal/store"
 	"github.com/jasoncarey/jmux/internal/task"
 	"github.com/jasoncarey/jmux/internal/tmux"
+	"github.com/jasoncarey/jmux/internal/transcript"
 	"github.com/jasoncarey/jmux/internal/workspace"
 )
 
@@ -24,12 +25,14 @@ const usage = `jmux · Git worktrees and coding agents in tmux
   jmux list | status                list workspaces or print pending counts
   jmux next | ack                   visit next action or dismiss current item
   jmux new BRANCH                   create a workspace from this repo
-  jmux run claude|codex [args...]    track an interactive agent
+  jmux run claude|codex [args...]   track an interactive agent
+  jmux run --task ID claude|codex   also archive transcripts for this task
   jmux hooks claude|codex           print hook configuration
   jmux check [--timeout SEC] -- CMD record a noninteractive check
   jmux inspect [--json]             show repository instructions and check evidence
   jmux review [--base REF] -- A B   review local or PR changes with two adapters
   jmux task list | ACTION ID        new, edit, show or handoff a private task
+  jmux transcript list|search|show  find archived conversations in this worktree
   jmux prepare commit | pr BASE     draft from staged files or committed PR changes
   jmux log [ID]                     show recent checks or a full log`
 
@@ -74,6 +77,8 @@ func run(args []string) (int, error) {
 	switch cmd {
 	case "task":
 		return task.Run(db, args)
+	case "transcript":
+		return transcript.Run(db, args)
 	case "prepare":
 		return prepare.Run(db, args)
 	case "inspect":

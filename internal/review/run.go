@@ -32,11 +32,12 @@ type issue struct {
 }
 
 type report struct {
-	Snapshot string   `json:"snapshot"`
-	Base     string   `json:"base,omitempty"`
-	Head     string   `json:"head"`
-	Reviews  []result `json:"reviews"`
-	Findings []issue  `json:"findings"`
+	Snapshot        string   `json:"snapshot"`
+	Base            string   `json:"base,omitempty"`
+	Head            string   `json:"head"`
+	Reviews         []result `json:"reviews"`
+	Findings        []issue  `json:"findings"`
+	DirtySubmodules []string `json:"dirty_submodules,omitempty"`
 }
 
 func Run(args []string) (int, error) {
@@ -81,6 +82,9 @@ func Run(args []string) (int, error) {
 		return 1, errors.New("no changes to review")
 	}
 	r := report{Snapshot: fmt.Sprintf("%x", sha256.Sum256(data)), Base: s.Base, Head: s.Head}
+	if s.localChanges != nil {
+		r.DirtySubmodules = s.DirtySubmodules
+	}
 	tree := reviewTree{root: root}
 	if s.Base != "" {
 		tree.head = s.Head
@@ -93,6 +97,8 @@ func Run(args []string) (int, error) {
 		freshness = "unknown"
 	} else if !bytes.Equal(data, current) {
 		freshness = "stale"
+	} else if len(r.DirtySubmodules) > 0 {
+		freshness = "unknown"
 	}
 	r.merge(freshness)
 	code := 0
@@ -105,6 +111,9 @@ func Run(args []string) (int, error) {
 		return code, json.NewEncoder(os.Stdout).Encode(r)
 	}
 	fmt.Fprintf(os.Stderr, "jmux: snapshot %.12s · %s · %d findings\n", r.Snapshot, freshness, len(r.Findings))
+	for _, path := range r.DirtySubmodules {
+		fmt.Fprintf(os.Stderr, "jmux: changes inside submodule %q require separate review\n", path)
+	}
 	if r.Base != "" {
 		fmt.Fprintf(os.Stderr, "jmux: PR locations refer to %.12s. Editor links open the current checkout.\n", r.Head)
 	}

@@ -122,6 +122,23 @@ assert "TMUX" not in os.environ and "JMUX_RUN" not in os.environ
         script.chmod(0o755)
         return name
 
+    def test_review_with_stash(self):
+        self.cmd("git", "config", "status.showStash", "true", cwd=self.repo)
+        (self.repo / "saved").write_text("stashed content")
+        self.cmd("git", "add", "saved", cwd=self.repo)
+        self.cmd("git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                 "stash", "push", "-q", cwd=self.repo)
+        (self.repo / "current").write_text("review me")
+        body = """
+assert [f["path"] for f in snapshot["untracked"]] == ["current"]
+assert b"stashed content" not in raw
+print('{"findings":[]}')
+"""
+        report = json.loads(self.cmd("jmux", "review", "--json", "--",
+                                     self.reviewer("one", body), self.reviewer("two", body),
+                                     cwd=self.repo))
+        self.assertEqual([r["freshness"] for r in report["reviews"]], ["current", "current"])
+
     def test_review_nested_checkout(self):
         nested = self.repo / "sub"
         self.cmd("git", "init", "-q", "-b", "main", str(nested))
@@ -137,6 +154,14 @@ print('{"findings":[]}')
                                      self.reviewer("one", body), self.reviewer("two", body),
                                      cwd=self.repo))
         self.assertEqual([r["freshness"] for r in report["reviews"]], ["current", "current"])
+
+    def test_review_large_untracked(self):
+        with (self.repo / "large").open("wb") as f:
+            f.truncate((32 << 20) + 1)
+        result = subprocess.run(["jmux", "review", "--", "one", "two"], cwd=self.repo,
+                                env=self.env, text=True, capture_output=True, timeout=10)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("review snapshot exceeds 32 MiB", result.stderr)
 
     def test_review_shared_snapshot(self):
         source = self.repo / "source"
@@ -286,28 +311,67 @@ print(json.dumps({"findings": [f, f]}))
         self.assertIn("exit status 7", results[3]["error"])
 
     def test_review_moving_ref(self):
+        self.review_moving_ref(delete=False)
+
+    def test_review_moving_ref_deletes_file(self):
+        self.review_moving_ref(delete=True)
+
+    def review_moving_ref(self, delete):
         self.cmd("git", "branch", "base", cwd=self.repo)
         (self.repo / "file").write_text("added")
         self.cmd("git", "add", "file", cwd=self.repo)
         commit = ["git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
                   "commit", "-qm"]
         self.cmd(*commit, "add file", cwd=self.repo)
+        original = self.cmd("git", "rev-parse", "HEAD", cwd=self.repo)
+        fast = self.reviewer("fast", """print('{"findings":[]}')""")
+        slow = self.reviewer("waiting", """
+while not (repo.parent / "release").exists():
+    time.sleep(0.02)
+print('{"findings":[{"path":"file","line":1,"message":"check this"}]}')
+""")
+        args = ["jmux", "review", "--json", "--timeout", "5", "--base", "base", "--", fast, slow]
+        with subprocess.Popen(args, cwd=self.repo, env=self.env, text=True,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
+            progress = proc.stderr.readline()
+            if delete:
+                self.cmd("git", "rm", "file", cwd=self.repo)
+            self.cmd(*commit, "move head", "--allow-empty", cwd=self.repo)
+            (self.home / "release").touch()
+            out, err = proc.communicate(timeout=10)
+            self.assertIn("fast replied", progress, (out, progress, err))
+            self.assertEqual(proc.returncode, 1, (out, err))
+        report = json.loads(out)
+        self.assertEqual(report["head"], original)
+        self.assertEqual([r["freshness"] for r in report["reviews"]], ["stale", "stale"])
+        self.assertEqual(report["findings"], [dict(path="file", line=1, message="check this",
+                                                   reviewers=["waiting"])])
+
+    def test_review_dirty_submodule(self):
+        nested = self.repo / "library"
+        self.cmd("git", "clone", "-q", str(self.repo), str(nested))
+        self.cmd("git", "add", "library", cwd=self.repo)
+        self.cmd("git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                 "commit", "-qm", "link", cwd=self.repo)
+        (nested / "file").write_text("before")
         fast = self.reviewer("fast", """print('{"findings":[]}')""")
         slow = self.reviewer("waiting", """
 while not (repo.parent / "release").exists():
     time.sleep(0.02)
 print('{"findings":[]}')
 """)
-        args = ["jmux", "review", "--json", "--timeout", "5", "--base", "base", "--", fast, slow]
+        args = ["jmux", "review", "--json", "--timeout", "5", "--", fast, slow]
         with subprocess.Popen(args, cwd=self.repo, env=self.env, text=True,
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
             progress = proc.stderr.readline()
-            self.cmd(*commit, "move head", "--allow-empty", cwd=self.repo)
+            (nested / "file").write_text("after")
             (self.home / "release").touch()
             out, err = proc.communicate(timeout=10)
             self.assertIn("fast replied", progress, (out, progress, err))
             self.assertEqual(proc.returncode, 1, (out, err))
-        self.assertEqual([r["freshness"] for r in json.loads(out)["reviews"]], ["stale", "stale"])
+        report = json.loads(out)
+        self.assertEqual(report["dirty_submodules"], ["library"])
+        self.assertEqual([r["freshness"] for r in report["reviews"]], ["unknown", "unknown"])
 
     def test_task_handoff(self):
         def task(*args, expected=0):
@@ -577,6 +641,72 @@ echo unsaved > "$1"
         self.tmux("send-keys", "-t", pane, "Enter")
         self.wait(lambda: self.tmux("capture-pane", "-p", "-S", "-", "-t", pane).count("handled") > before)
 
+    def test_transcripts(self):
+        def archive(*args, cwd=self.repo, expected=0):
+            return self.cmd("jmux", "transcript", *args, cwd=cwd, expected=expected)
+
+        self.server()
+        sub = self.repo / "sub"
+        sub.mkdir()
+        for task in ("API-42", "API-43"):
+            subprocess.run(["jmux", "task", "new", task, "--stdin"], input="private ticket",
+                           cwd=self.repo, env=self.env, text=True, capture_output=True, check=True, timeout=5)
+        self.cmd("jmux", "run", "--task", "missing", "claude", cwd=sub, expected=1)
+        for provider, directory in (("claude", ".claude/projects/api"), ("codex", ".codex/sessions")):
+            pane = self.tmux("new-window", "-d", "-P", "-F", "#{pane_id}", "-t", "desk:",
+                             "-c", str(sub), f"exec jmux run --task API-42 {provider}")
+            self.wait(lambda: "ready" in self.tmux("capture-pane", "-p", "-t", pane))
+            folder = self.home / directory
+            folder.mkdir(parents=True)
+            original = folder / "original.jsonl"
+            prompt = json.dumps({"prompt": "private-%_needle", "provider": provider})
+            original.write_text(prompt + "\n")
+            self.event(pane, "SessionStart", session_id="original", transcript_path=None)
+            self.event(pane, "UserPromptSubmit", session_id="original", transcript_path=str(original))
+            reply = json.dumps({"reply": "first answer"})
+            original.write_text(f"{prompt}\n{reply}\n")
+            self.event(pane, "Stop", session_id="original", transcript_path=str(original))
+            original.unlink()
+            if provider == "claude":
+                self.event(pane, "SessionEnd", reason="clear", session_id="original", transcript_path=str(original))
+            new = folder / "new.jsonl"
+            new.write_text('{"prompt":"fresh start"}\n')
+            self.event(pane, "SessionStart", source="clear", session_id="new", transcript_path=str(new))
+            new.write_text('{"prompt":"fresh start"}\n{"reply":"last words"}\n')
+            self.event(pane, "SessionEnd", session_id="new", transcript_path=str(new))
+            new.unlink()
+            self.tmux("kill-pane", "-t", pane)
+
+        self.assertEqual(len(archive("list", "API-42").splitlines()), 4)
+        self.assertEqual(archive("list", "API-43"), "")
+        self.assertEqual(archive("search", "needle", "API-43"), "")
+        self.assertEqual(archive("search", "private-abcneedle"), "")
+        matches = archive("search", "%_needle", "API-42", cwd=sub).splitlines()
+        self.assertEqual(len(matches), 2)
+        for row in matches:
+            ident, task, provider = row.split()[:3]
+            self.assertEqual(task, "API-42")
+            self.assertNotIn("needle", row)
+            records = [json.loads(line) for line in archive("show", ident).splitlines()]
+            self.assertEqual(records, [{"prompt": "private-%_needle", "provider": provider},
+                                       {"reply": "first answer"}])
+        self.assertEqual(len(archive("search", "fresh start").splitlines()), 2)
+        self.assertEqual(archive("search", "fresh start"), archive("search", "last words"))
+        other = self.home / "other"
+        self.cmd("git", "worktree", "add", "-q", "--detach", str(other), cwd=self.repo)
+        self.assertEqual(archive("list", cwd=other), "")
+        archive("show", ident, cwd=other, expected=1)
+        self.assertEqual(self.cmd("git", "status", "--porcelain", cwd=self.repo), "")
+        (self.repo / "change").write_text("public")
+        self.cmd("git", "add", "change", cwd=self.repo)
+        body = """assert b"needle" not in raw and b"fresh start" not in raw
+print('{"findings":[]}')"""
+        self.cmd("jmux", "review", "--", self.reviewer("a", body), self.reviewer("b", body), cwd=self.repo)
+        self.assertNotIn("needle", self.cmd("jmux", "prepare", "commit", cwd=self.repo))
+        self.cmd("git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                 "commit", "-qm", "public change", cwd=self.repo)
+        self.assertNotIn("needle", self.cmd("jmux", "prepare", "pr", "HEAD^", cwd=self.repo))
+
     def test_actions(self):
         self.server()
         self.tmux("new-session", "-d", "-s", "work", "-c", str(self.repo), "exec jmux run claude")
@@ -816,13 +946,17 @@ echo unsaved > "$1"
     def test_agent_end(self):
         self.server()
         pane = self.tmux("new-window", "-d", "-P", "-F", "#{pane_id}", "-t", "desk:",
-                         "exec jmux run codex")
+                         "-c", str(self.repo), "exec jmux run codex")
         self.wait(lambda: "ready" in self.tmux("capture-pane", "-p", "-t", pane))
+        source = self.home / ".codex/sessions/session.jsonl"
+        source.parent.mkdir()
+        source.write_text('{"prompt":"unarchived"}\n')
         self.event(pane, "UserPromptSubmit")
-        self.event(pane, "Stop")
+        self.event(pane, "Stop", transcript_path=str(source))
         self.assertEqual(self.cmd("jmux", "status"), "1 reply")
         self.event(pane, "SessionEnd")
         self.assertEqual(self.cmd("jmux", "status"), "")
+        self.assertEqual(self.cmd("jmux", "transcript", "list", cwd=self.repo), "")
 
 
 if __name__ == "__main__":

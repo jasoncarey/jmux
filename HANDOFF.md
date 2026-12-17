@@ -8,7 +8,7 @@ The goal is to give direction once and spend attention on decisions, verificatio
 
 ### Current state
 
-The checkout was clean at `720c9cb` before this pass. Inspection is committed at `7bbc022`. The review, task and preparation changes are unstaged, including new packages in `internal/`. Nothing was committed or published.
+This pass started clean at `ee2c4ab`, which includes snapshot reviews, tasks and preparation. The transcript archive and review capture changes below are unstaged, including new files under `internal/command` and `internal/transcript`. Nothing was committed or published.
 
 Start at [AGENTS.md](AGENTS.md) for the package map. Each feature owns its behavior, queries and Go tests. Command dispatch lives in `cmd/jmux`. The picker and pane routing share one queue order. Prefer names, simple control flow and executable examples over comments.
 
@@ -33,7 +33,7 @@ Checks, history and inspection now use physical paths. Older records saved with 
 
 `jmux review` gives two or more user-selected executables the same JSON bytes concurrently, then checks freshness for all replies together. The SHA-256 identifies the exact input. Review output goes to stdout as quickfix locations or JSON. It does not update check history or confer approval. Local input separates staged and unstaged diffs and includes non-ignored untracked files. PRs use a local merge base and head, with no checkout switch. PR freshness follows the selected commits. Editor links still point at the current checkout.
 
-Use trusted adapters outside the worktree. The macOS sandbox blocks reading live checkout contents and restricts writes to private scratch space. Other reads and networking remain available. Review currently requires `/usr/bin/sandbox-exec` and a committed HEAD. No provider adapters ship with jmux. Snapshots stay in memory. The 32 MiB limit is applied to the serialized input, so large Git diffs can use more memory during capture. Dirty submodule internals need separate review. Transient edits can be missed.
+Use trusted adapters outside the worktree. The macOS sandbox blocks reading live checkout contents and restricts writes to private scratch space. Other reads and networking remain available. Review currently requires `/usr/bin/sandbox-exec` and a committed HEAD. No provider adapters ship with jmux. Snapshots stay in memory. The 32 MiB input limit is separate from process memory usage. Dirty submodule internals need separate review. Transient edits can be missed.
 
 `jmux task` stores ticket revisions and handoffs in the additive `task_notes` table keyed by physical worktree path, task ID and version. Moving or reusing paths affects which notes appear. The editor accepts one executable. `--stdin` accepts a complete replacement note. If SQLite rejects a save, jmux writes a private recovery draft and prints its path. Recovery depends on a writable state directory.
 
@@ -63,11 +63,37 @@ On validation failure the original editor file stays in its private directory. T
 
 PR reviewers now validate paths in one Git batch per reply against the captured head commit. Files at that commit survive local file and directory conflicts. Quickfix omits conflicting paths and prints their findings to stderr. JSON retains them. A bad finding still produces an error and nonzero exit, with valid findings from the same reply included. Paths absent at the head, including deleted files, cannot serve as PR finding locations.
 
-Ran `gofmt`, `go test -count=1 ./internal/review ./internal/task`, focused isolated CLI tests and `git diff --check`. Final `make verify` passed formatting, vet, Go tests, build, all 34 isolated integration tests and module verification. The next PR test should move the head ref to a commit that deletes a reported file while a reviewer is still running. Expect a stale finding retained against the original commit.
+Ran `gofmt`, `go test -count=1 ./internal/review ./internal/task`, focused isolated CLI tests and `git diff --check`. Final `make verify` passed formatting, vet, Go tests, build, all 34 isolated integration tests and module verification.
+
+### Task-linked transcripts and review capture
+
+The baseline `make verify` reproduced the 34 passing integration tests. The transcript fixture initially failed to launch a provider with `--task`. In tmux, use `jmux run --task API-42 claude` or `jmux run --task API-42 codex` with an existing local task. Ordinary runs do not archive. Search with `jmux transcript search TEXT [TASK]`, list with `jmux transcript list [TASK]` and read the saved JSONL with `jmux transcript show ID`.
+
+The provider commits the pane transition before attempting capture. A temporary `transcript_runs` link follows the pane registration. SQLite keeps `transcripts` by physical worktree root, task, provider and session ID after that registration is removed. Copies only advance when new bytes extend the previous file. Search scans the raw records. Archive data stays out of snapshots and drafts. Adapters still have access to other files outside the checkout.
+
+The archive is opt-in because a resumed conversation can include earlier prompts, secrets and tool output. Storage is local, unencrypted and has no automatic expiry. Capture depends on trusted hook paths, distinct session IDs after clear and complete UTF-8 JSONL files up to 32 MiB. Each capture reads the whole file within the provider hook's existing timeout. Missing, late or rewritten data can leave a partial history. Real hook timing and large archive performance remain unverified.
+
+Dummy Claude and Codex fixtures cover clear, removal of the provider copy, final writes on session end, both providers using the same IDs, worktree and task scope, literal search and exclusion from review and preparation. Focused tests caught an aliased state directory inside the checkout and a malformed transcript path suppressing a reply. Fixed both.
+
+The PR fixture moved HEAD to a commit deleting the reported file while one reviewer waited. The original commit and stale finding survived. A changing dirty submodule initially produced two current replies. Local capture now uses Git porcelain v2 and exposes `dirty_submodules` to reviewers and in JSON reports. An otherwise matching snapshot with dirty submodules gives unknown freshness and a nonzero exit. Commit-only changes remain comparable. Untracked nested checkouts are still skipped.
+
+Review caps combined Git diff output and separately caps status output at 32 MiB during collection. A temporary repository with a 28 MiB pseudorandom staged binary hit the size limit before adapter launch. Peak child RSS in that fixture fell from about 247 MiB to 101 MiB in one before/after run. The serialized snapshot limit still applies after encoding. A sparse oversized untracked file caught a dropped read error during this change. The CLI now reports the size limit.
+
+Ran `gofmt`, focused Go tests with `-count=1`, isolated CLI fixtures and `git diff --check`. The race detector passed for `internal/command`, `internal/provider`, `internal/review` and `internal/transcript`. Final `make verify` passed formatting, vet, Go tests, build, all 38 isolated integration tests and module verification. Only dummy providers and reviewers ran.
+
+### Stash headers and transcript hook frequency
+
+Reproduced `unexpected Git status record` with a real stash and local `status.showStash=true`. Local review now passes `--no-show-stash` and ignores porcelain v2 headers beginning with `# `. The parser test includes an unfamiliar header. Both dummy reviewers received the current untracked file and returned current replies with the stash in place.
+
+A growing dummy transcript reproduced saves on startup, prompt, permission and tool hooks. Only top-level `Stop`, `SessionEnd` and `SessionStart` with source `clear` now attempt capture. The pane transaction already committed before reading the file. Each remaining capture can still perform a large SQLite write, and an interrupted run without a subsequent capture can leave older history.
+
+In an isolated 31 MiB test with concurrent Stop hooks for a second run, prompt, permission and tool hooks went from 78–129 ms to 11–22 ms in one before/after sample. The archive stayed empty until Stop and advanced on session end. The other run reached reply throughout. This did not reproduce a lost reply or establish a worst-case latency bound.
+
+Ran `gofmt`, focused Go and race tests for provider, review and transcript, six focused CLI fixtures and `git diff --check`. Final `make verify` passed formatting, vet, Go tests, build, all 39 isolated integration tests and module verification. Only dummy providers and reviewers ran.
 
 **Next work**
 
-1. Start the transcript item in [BACKLOG.md](BACKLOG.md) with dummy provider records and a private task. Simulate `/clear`, remove the provider copy and verify the original is searchable by worktree and task while the new conversation remains separate. Keep transcript contents out of review inputs and drafts.
-2. Stress review capture on large binary diffs and changing submodules in a temporary repository. Bound Git output during collection and distinguish incomplete nested changes from fully captured inputs.
+1. Run two dummy panes resuming the same provider session and task. Race a shorter transcript against a longer append. Verify one ID, the complete longer copy and independent pane states after one pane exits.
+2. Exercise simultaneous near-limit Stop writes with concurrent status reads. Verify each reply reaches the attention queue within the existing hook timeout.
 
 **Working agreements** — read AGENTS.md, inspect the working tree, reproduce the last result and update this file with decisions, risks, evidence and the next test before finishing. No daemon is required at this stage.

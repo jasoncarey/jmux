@@ -19,6 +19,12 @@ import (
 
 var identifier = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$`)
 
+func Version(db *store.DB, path, id string) (int, error) {
+	var version int
+	err := db.QueryRow("SELECT COALESCE(MAX(version),0) FROM task_notes WHERE path=? AND task=?", path, id).Scan(&version)
+	return version, err
+}
+
 func Run(db *store.DB, args []string) (int, error) {
 	path, err := repo.Root()
 	if err != nil {
@@ -42,8 +48,7 @@ func Run(db *store.DB, args []string) (int, error) {
 	default:
 		return 2, usage
 	}
-	var version int
-	err = db.QueryRow("SELECT COALESCE(MAX(version),0) FROM task_notes WHERE path=? AND task=?", path, id).Scan(&version)
+	version, err := Version(db, path, id)
 	if err != nil {
 		return 1, err
 	}

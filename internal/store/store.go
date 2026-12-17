@@ -54,6 +54,14 @@ CREATE TABLE IF NOT EXISTS task_notes (
  path TEXT NOT NULL, task TEXT NOT NULL, version INTEGER NOT NULL,
  kind TEXT NOT NULL, body TEXT NOT NULL, created TEXT DEFAULT CURRENT_TIMESTAMP,
  PRIMARY KEY(path,task,version));
+CREATE TABLE IF NOT EXISTS transcript_runs (
+ run_id TEXT PRIMARY KEY, path TEXT NOT NULL, task TEXT NOT NULL);
+CREATE TRIGGER IF NOT EXISTS forget_transcript_run AFTER DELETE ON runs
+ BEGIN DELETE FROM transcript_runs WHERE run_id=OLD.id; END;
+CREATE TABLE IF NOT EXISTS transcripts (
+ id INTEGER PRIMARY KEY, path TEXT NOT NULL, task TEXT NOT NULL,
+ provider TEXT NOT NULL, session TEXT NOT NULL, body BLOB NOT NULL,
+ updated TEXT DEFAULT CURRENT_TIMESTAMP, UNIQUE(path,task,provider,session));
 CREATE TABLE IF NOT EXISTS check_limits (
  run_id TEXT PRIMARY KEY, seconds INTEGER NOT NULL)`)
 	if err != nil {

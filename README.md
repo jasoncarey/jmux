@@ -87,6 +87,26 @@ Run these from anywhere in the worktree. The first three open `VISUAL`, `EDITOR`
 
 Use the ticket for scope and acceptance criteria. Append a handoff with decisions, commands actually run, unresolved issues and the next test. `show` prints the latest ticket and all handoffs in order. The local SQLite database keeps previous revisions. If an editor draft fails validation, jmux keeps the original file in the private state directory and prints its path. A conflicting database edit also leaves a recovery draft. Tasks follow the physical worktree path, so moving a worktree changes which tasks you see. Keep secrets out of notes.
 
+### Archive conversations for a task
+
+Create the task first. In tmux, put `--task` before the provider name to opt in for that run. A plain `jmux run` leaves archiving off.
+
+```sh
+jmux run --task API-42 claude
+jmux run --task API-42 codex
+jmux transcript list API-42
+jmux transcript search 'retry' API-42
+jmux transcript show 1
+```
+
+Use the numeric ID from the first column with `show` to print the saved JSONL. Search matches literal, case-sensitive text in the raw records. Omit the task from `list` or `search` to see matches across the current physical worktree. After `/clear`, a new provider session ID gets its own record. Resuming the same session for the same task extends its original record.
+
+jmux uses the `transcript_path` supplied by [Claude Code hooks](https://code.claude.com/docs/en/hooks) or [Codex hooks](https://learn.chatgpt.com/docs/hooks). It reads regular `.jsonl` files under `~/.claude/projects` or `~/.codex/sessions`, respecting `CLAUDE_CONFIG_DIR` and `CODEX_HOME`.
+
+jmux saves complete UTF-8 JSONL files up to 32 MiB on top-level `Stop`, `SessionEnd` and `SessionStart` after `/clear`. Prompt and tool activity stays out of the archive until the next capture. Missing hooks, incomplete writes, timeouts and rewritten files can leave an older copy. Check the archive before deleting provider history.
+
+**The archive can contain secrets**, including prompts, tool output and earlier turns from a resumed session. Copies persist in the local SQLite database without encryption or automatic expiry, even after pane or provider cleanup. Use an absolute, private state directory outside the worktree. jmux omits the archive from review inputs and preparation drafts.
+
 ### Review a snapshot
 
 ```sh
@@ -95,6 +115,8 @@ jmux review --json --base origin/main --head topic -- reviewer-a reviewer-b
 ```
 
 Replace the names with two or more trusted adapter executables installed outside the checkout. These are user-supplied programs. jmux never selects a provider implicitly. With `--base`, jmux compares the merge base to `--head` (default `HEAD`) using local Git refs. It leaves the active branch alone. Without `--base`, the input includes staged and unstaged diffs and **non-ignored untracked files**. Untracked nested Git checkouts are skipped. Review their contents separately. Check for private data before using an adapter that sends inputs elsewhere.
+
+If tracked submodules have modified or untracked files, local input and the JSON report list their paths in `dirty_submodules`. Review those files separately. Matching parent snapshots still yield `unknown` freshness and a nonzero exit because nested edits can leave the parent diff unchanged. A change to the submodule commit alone is captured normally.
 
 Each adapter runs concurrently with private scratch space, a separate home and only `PATH`, `HOME` and `TMPDIR` supplied. macOS `/usr/bin/sandbox-exec` restricts file writes to scratch space and blocks reading file contents under the live checkout. There is no unsandboxed fallback. Other file reads and network access remain possible. Use trusted adapters only.
 

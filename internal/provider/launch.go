@@ -8,6 +8,7 @@ import (
 
 	"github.com/jasoncarey/jmux/internal/store"
 	"github.com/jasoncarey/jmux/internal/tmux"
+	"github.com/jasoncarey/jmux/internal/transcript"
 )
 
 func Supported(name string) bool {
@@ -15,6 +16,22 @@ func Supported(name string) bool {
 }
 
 func Launch(db *store.DB, args []string) error {
+	pane, server := os.Getenv("TMUX_PANE"), tmux.ServerID()
+	var archive transcript.Link
+	if len(args) > 0 && args[0] == "--task" {
+		if len(args) < 3 || !Supported(args[2]) {
+			return fmt.Errorf("usage: jmux run --task ID claude|codex [args...]")
+		}
+		if pane == "" || server == "" {
+			return fmt.Errorf("run --task requires tmux")
+		}
+		var err error
+		archive, err = transcript.ForTask(db, args[1])
+		if err != nil {
+			return err
+		}
+		args = args[2:]
+	}
 	if len(args) == 0 || !Supported(args[0]) {
 		return fmt.Errorf("run expects claude or codex")
 	}
@@ -23,8 +40,6 @@ func Launch(db *store.DB, args []string) error {
 	if err != nil {
 		return err
 	}
-	pane := os.Getenv("TMUX_PANE")
-	server := tmux.ServerID()
 	if pane != "" && server != "" {
 		exe, err := os.Executable()
 		if err != nil {
@@ -44,6 +59,9 @@ func Launch(db *store.DB, args []string) error {
 			return err
 		}
 		if _, err = tx.Exec(`INSERT INTO runs(id,server,pane,pid,provider,path,state,changed) VALUES(?,?,?,?,?,?,'unconfirmed',?)`, id, server, pane, os.Getpid(), provider, cwd, store.Now()); err != nil {
+			return err
+		}
+		if err = archive.Register(tx, id); err != nil {
 			return err
 		}
 		if err = tx.Commit(); err != nil {
