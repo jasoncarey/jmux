@@ -1,0 +1,20 @@
+#!/bin/sh
+set -eu
+if [ -n "${TMUX:-}" ]; then
+    echo 'Open a fresh terminal outside tmux for the isolated jmux sidebar.' >&2
+    exit 1
+fi
+base=$(CDPATH='' cd "$(dirname "$0")" && pwd)
+export JMUX_SIDEBAR_BIN="${base%/*}/bin/sidebar/jmux"
+if [ ! -x "$JMUX_SIDEBAR_BIN" ]; then
+    echo 'Run make sidebar in the jmux checkout first.' >&2
+    exit 1
+fi
+unset JMUX_WORKTREE JMUX_CLIENT JMUX_RUN FLEET_RUN JMUX_PREVIEW_BIN
+export JMUX_STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/jmux-sidebar"
+export PATH="$(dirname "$JMUX_SIDEBAR_BIN"):$PATH"
+mkdir -p -m 700 "$JMUX_STATE_DIR"
+exec tmux -S "$JMUX_STATE_DIR/sidebar.sock" -f "$base/sidebar.conf" \
+    new-session -A -s home -c "$PWD" \; \
+    source-file "$base/sidebar.conf" \; \
+    run-shell -b '"$JMUX_SIDEBAR_BIN" sidebar "#{pane_id}"'

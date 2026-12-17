@@ -8,13 +8,17 @@ import (
 )
 
 type Pane struct {
-	Name, Path string
-	focused    bool
-	HasReview  bool
+	Name, Path                   string
+	Session, WindowName, Command string
+	Index, WindowIndex           int
+	Active                       bool
+	focused                      bool
+	HasReview                    bool
 }
 
 type Run struct {
 	ID, Pane, Provider, State, Command string
+	worker                             string
 	pid                                int
 	Changed, Seen                      float64
 }
@@ -68,10 +72,18 @@ type Snapshot struct {
 }
 
 func (s Snapshot) Summary() string {
-	actions, replies := 0, 0
+	working := map[string]bool{}
+	for _, r := range s.Runs {
+		if r.State == "working" && r.ID != "" {
+			working[r.ID] = true
+		}
+	}
+	actions, replies, checks := 0, 0, 0
 	for _, r := range s.Runs {
 		if r.State == "reply" {
 			replies++
+		} else if r.Pending() && working[r.worker] {
+			checks++
 		} else if r.Pending() {
 			actions++
 		}
@@ -86,6 +98,11 @@ func (s Snapshot) Summary() string {
 			suffix = "reply"
 		}
 		parts = append(parts, fmt.Sprintf("%d %s", replies, suffix))
+	}
+	if checks == 1 {
+		parts = append(parts, "1 check alert")
+	} else if checks > 1 {
+		parts = append(parts, fmt.Sprintf("%d check alerts", checks))
 	}
 	return strings.Join(parts, " · ")
 }

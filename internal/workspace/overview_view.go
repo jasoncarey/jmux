@@ -68,9 +68,12 @@ func dot(e entry) (string, shade) {
 	if len(e.runs) == 0 {
 		return "●", muted
 	}
-	r := e.runs[0]
-	symbol := cmp.Or(map[string]string{"failed": "×", "timeout": "×", "permission": "!"}[r.State], "●")
-	return symbol, stateColor(r.State)
+	return stateDot(e.runs[0].State)
+}
+
+func stateDot(state string) (string, shade) {
+	symbol := cmp.Or(map[string]string{"failed": "×", "timeout": "×", "permission": "!"}[state], "●")
+	return symbol, stateColor(state)
 }
 
 func (o *overview) rail(w, h int) []string {

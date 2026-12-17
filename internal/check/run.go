@@ -62,6 +62,12 @@ func Run(db *store.DB, args []string) (int, error) {
 	if _, err := tx.Exec("INSERT INTO check_limits(run_id,seconds) VALUES(?,?)", id, *timeout); err != nil {
 		return 1, err
 	}
+	if worker := os.Getenv("JMUX_RUN"); worker != "" {
+		if _, err := tx.Exec(`INSERT INTO check_workers(run_id,worker)
+ SELECT ?,worker FROM delegations WHERE worker=? AND path=?`, id, worker, path); err != nil {
+			return 1, err
+		}
+	}
 	if err := tx.Commit(); err != nil {
 		return 1, err
 	}

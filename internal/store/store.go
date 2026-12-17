@@ -60,6 +60,19 @@ func Open() (*DB, error) {
  started REAL, exit_code INTEGER, dismissed INTEGER DEFAULT 0);
 CREATE TABLE IF NOT EXISTS check_inputs (
  run_id TEXT PRIMARY KEY, initial TEXT NOT NULL, final TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS check_workers (
+ run_id TEXT PRIMARY KEY, worker TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS by_worker ON check_workers(worker);
+CREATE TABLE IF NOT EXISTS delegations (
+ path TEXT NOT NULL, task TEXT NOT NULL, worker TEXT UNIQUE NOT NULL,
+ provider TEXT NOT NULL, auto_review INTEGER NOT NULL,
+ reviewer TEXT NOT NULL DEFAULT '', review_state TEXT NOT NULL DEFAULT '',
+ PRIMARY KEY(path,task));
+CREATE TABLE IF NOT EXISTS review_launches (
+ worker TEXT PRIMARY KEY, token TEXT NOT NULL, started REAL NOT NULL);
+CREATE TRIGGER IF NOT EXISTS remember_review_reply AFTER UPDATE OF state ON runs
+ WHEN NEW.state='reply' AND NEW.command IS NULL
+ BEGIN UPDATE delegations SET review_state='replied' WHERE reviewer=NEW.id; END;
 CREATE TABLE IF NOT EXISTS task_notes (
  path TEXT NOT NULL, task TEXT NOT NULL, version INTEGER NOT NULL,
  kind TEXT NOT NULL, body TEXT NOT NULL, created TEXT DEFAULT CURRENT_TIMESTAMP,

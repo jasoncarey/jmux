@@ -48,6 +48,10 @@ func Open(path, branch, client string) error {
 }
 
 func prepare(path, branch string) (string, string, error) {
+	return prepareWith(path, branch, command.Interactive)
+}
+
+func prepareWith(path, branch string, run func(string, ...string) error) (string, string, error) {
 	root, err := mainTree(path)
 	if err != nil {
 		return "", "", err
@@ -67,10 +71,10 @@ func prepare(path, branch string) (string, string, error) {
 		if err = os.MkdirAll(filepath.Dir(path), 0755); err != nil {
 			return "", "", err
 		}
-		if err = command.Interactive("git", "-C", root, "fetch", "--quiet", "origin", "HEAD"); err != nil {
+		if err = run("git", "-C", root, "fetch", "--quiet", "origin", "HEAD"); err != nil {
 			return "", "", err
 		}
-		if err = command.Interactive("git", "-C", root, "worktree", "add", "--no-track", "-b", branch, path, "FETCH_HEAD"); err != nil {
+		if err = run("git", "-C", root, "worktree", "add", "--no-track", "-b", branch, path, "FETCH_HEAD"); err != nil {
 			return "", "", err
 		}
 	}
@@ -119,8 +123,12 @@ func newTreePath(root, branch string) (string, error) {
 	return path, nil
 }
 
+func baseSessionName(root, path string) string {
+	return strings.NewReplacer(".", "_", ":", "_").Replace(treeName(root, path))
+}
+
 func sessionName(root, path string) (string, error) {
-	name := strings.NewReplacer(".", "_", ":", "_").Replace(treeName(root, path))
+	name := baseSessionName(root, path)
 	data, err := tmux.Output("list-sessions", "-F", "#{session_name}")
 	if err != nil {
 		return "", err

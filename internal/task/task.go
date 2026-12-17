@@ -35,11 +35,15 @@ func Run(db *store.DB, args []string) (int, error) {
 	if len(args) == 1 && args[0] == "list" {
 		return 0, list(db, path)
 	}
-	usage := errors.New("usage: jmux task list | show ID | new|edit|handoff ID [--stdin]")
+	usage := errors.New("usage: jmux task list | show ID | new|edit ID [--stdin] | handoff ID [--stdin] [--review]")
 	if len(args) < 2 || !identifier.MatchString(args[1]) {
 		return 2, usage
 	}
 	action, id := args[0], args[1]
+	review := action == "handoff" && len(args) > 2 && args[len(args)-1] == "--review"
+	if review {
+		args = args[:len(args)-1]
+	}
 	switch action {
 	case "show":
 		if len(args) != 2 {
@@ -53,7 +57,13 @@ func Run(db *store.DB, args []string) (int, error) {
 	default:
 		return 2, usage
 	}
-	return writeNote(db, path, id, action, len(args) == 3)
+	code, err := writeNote(db, path, id, action, len(args) == 3)
+	if err == nil && review {
+		if err := requestReview(db, path, id); err != nil {
+			return 1, fmt.Errorf("handoff saved, review not launched: %w", err)
+		}
+	}
+	return code, err
 }
 
 func writeNote(db *store.DB, path, id, action string, fromStdin bool) (int, error) {

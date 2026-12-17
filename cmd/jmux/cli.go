@@ -25,6 +25,7 @@ import (
 const usage = `jmux · Git worktrees and coding agents in tmux
 
   jmux [picker]                     open workspace picker
+  jmux sidebar [--new]              focus sidebar or launch a session
   jmux overview                     full-screen workspace preview inside tmux
   jmux list | status                list workspaces or print pending counts
   jmux next | ack                   visit next action or dismiss current item
@@ -53,6 +54,8 @@ func run(args []string) (int, error) {
 		return 0, workspace.SwitchView(args)
 	case "__processes":
 		return 0, workspace.Processes(args)
+	case "sidebar":
+		return 0, workspace.ShowSidebar(args)
 	case "overview":
 		return 0, workspace.ShowOverview()
 	case "__supervise":
@@ -110,6 +113,10 @@ func dispatch(db *store.DB, cmd string, args []string) (int, error) {
 		return 0, check.History(db, args)
 	case "run":
 		return 0, provider.Launch(db, args)
+	case "__sidebar":
+		return 0, workspace.Sidebar(db, origin, len(args) == 1 && args[0] == "--new")
+	case "__sidebar_popup":
+		return 0, workspace.SidebarPopup(db, origin, args)
 	case "picker", "new", "__overview":
 		client, err := tmux.ClientName()
 		if err != nil {

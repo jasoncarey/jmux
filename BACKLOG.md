@@ -8,3 +8,7 @@
 - Track which changes the user has reviewed and flag subsequent edits in CodeDiff.
 - Import Notion ticket content in addition to storing a link in a private task.
 - Integrate the preview with the personal Fish worktree setup after the layout trial.
+- Define required checks and snapshot-based review evidence before automating follow-up fixes
+  or notifying the user that a task is ready for approval.
+- Explore publishing a draft PR from a sidebar task after explicit approval. The experiment asks
+  the agent for a title, description and check results, then leaves publication to the user.

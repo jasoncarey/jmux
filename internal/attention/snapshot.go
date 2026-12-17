@@ -2,6 +2,7 @@ package attention
 
 import (
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 
@@ -21,18 +22,27 @@ func Peek(db *store.DB) (Snapshot, error) {
 
 func snapshot(db *store.DB, update bool) (Snapshot, error) {
 	s := Snapshot{Panes: map[string]Pane{}}
-	data, err := tmux.Output("list-panes", "-a", "-F", "#{pid}\t#{pane_id}\t#{pane_dead}\t#{session_attached}\t#{window_active}\t#{pane_active}\t#{session_name}\t#{?@jmux_findings,1,0}\t#{session_path}")
+	const format = "#{pid}\t#{pane_id}\t#{pane_dead}\t#{session_attached}\t#{window_active}\t#{pane_active}\t" +
+		"#{session_name}\t#{?@jmux_findings,1,0}\t#{session_id}\t#{window_index}\t#{pane_index}\t" +
+		"#{pane_current_command}\t#{?automatic-rename,,#{window_name}}\t#{session_path}"
+	data, err := tmux.Output("list-panes", "-a", "-F", format)
 	if err != nil {
 		return s, err
 	}
 	server := ""
 	for line := range strings.SplitSeq(data, "\n") {
-		f := strings.SplitN(line, "\t", 9)
-		if len(f) != 9 || f[2] != "0" {
+		f := strings.SplitN(line, "\t", 14)
+		if len(f) != 14 || f[2] != "0" {
 			continue
 		}
 		server = f[0]
-		s.Panes[f[1]] = Pane{Name: f[6], Path: f[8], focused: f[3] != "0" && f[4] == "1" && f[5] == "1", HasReview: f[7] == "1"}
+		windowIndex, _ := strconv.Atoi(f[9])
+		index, _ := strconv.Atoi(f[10])
+		active := f[4] == "1" && f[5] == "1"
+		s.Panes[f[1]] = Pane{
+			Name: f[6], Path: f[13], Active: active, focused: f[3] != "0" && active, HasReview: f[7] == "1",
+			Session: f[8], WindowIndex: windowIndex, Index: index, Command: f[11], WindowName: f[12],
+		}
 	}
 	runs, err := serverRuns(db, server)
 	if err != nil {
@@ -74,7 +84,8 @@ func snapshot(db *store.DB, update bool) (Snapshot, error) {
 }
 
 func serverRuns(db *store.DB, server string) ([]Run, error) {
-	rows, err := db.Query(`SELECT id,pane,provider,pid,state,changed,seen,ifnull(command,'') FROM runs WHERE server=? AND dismissed=0`, server)
+	rows, err := db.Query(`SELECT id,pane,provider,pid,state,changed,seen,ifnull(command,''),ifnull(worker,'')
+ FROM runs LEFT JOIN check_workers ON run_id=id WHERE server=? AND dismissed=0`, server)
 	if err != nil {
 		return nil, err
 	}
@@ -82,7 +93,7 @@ func serverRuns(db *store.DB, server string) ([]Run, error) {
 	var runs []Run
 	for rows.Next() {
 		var r Run
-		if err = rows.Scan(&r.ID, &r.Pane, &r.Provider, &r.pid, &r.State, &r.Changed, &r.Seen, &r.Command); err != nil {
+		if err = rows.Scan(&r.ID, &r.Pane, &r.Provider, &r.pid, &r.State, &r.Changed, &r.Seen, &r.Command, &r.worker); err != nil {
 			return nil, err
 		}
 		runs = append(runs, r)

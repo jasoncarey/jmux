@@ -45,10 +45,19 @@ class Jmux(unittest.TestCase):
             fake = self.home / "bin" / name
             fake.write_text('''#!/usr/bin/env python3
 import json, os, pathlib, subprocess, sys
-config = sys.argv[2] if len(sys.argv)>1 else (pathlib.Path.home()/".codex/hooks.json").read_text()
+claude = sys.argv[1:2] == ["--settings"]
+config = sys.argv[2] if claude else (pathlib.Path.home()/".codex/hooks.json").read_text()
+args = sys.argv[3:] if claude else sys.argv[1:]
+if args:
+    (pathlib.Path.home()/("args-"+pathlib.Path(sys.argv[0]).name)).write_text(json.dumps(args))
 hooks = json.loads(config)["hooks"]
 print("ready", flush=True)
 for line in sys.stdin:
+    if line.startswith("task-command "):
+        args = json.loads(line.removeprefix("task-command "))
+        result = subprocess.run(["jmux", *args], input="Saved the fix", text=True)
+        print("task exit", result.returncode, flush=True)
+        continue
     if line.startswith("input "):
         with (pathlib.Path.home() / ("input-"+pathlib.Path(sys.argv[0]).name)).open("a") as f:
             f.write(line)
@@ -785,25 +794,342 @@ print('{"findings":[]}')"""
         ident = rows[0].split()[0]
         self.assertEqual(self.cmd("jmux", "transcript", "show", ident, cwd=self.repo), long.read_text().strip())
 
-    def preview(self):
+    def preview(self, kind="preview"):
         launcher = self.home / "integrations"
         launcher.mkdir()
-        for file in ("preview", "preview.conf"):
+        for file in (kind, kind + ".conf"):
             (launcher / file).symlink_to(SOURCE / "integrations" / file)
-        (self.home / "bin/jmux-preview").symlink_to(SOURCE / "bin/jmux")
-        self.socket = str(self.home / ".local/state/jmux-preview/preview.sock")
+        binary = self.home / ("bin/jmux-preview" if kind == "preview" else "bin/sidebar/jmux")
+        binary.parent.mkdir(exist_ok=True)
+        binary.symlink_to(SOURCE / "bin/jmux")
+        self.socket = str(self.home / f".local/state/jmux-{kind}/{kind}.sock")
         child, self.fd = pty.fork()
         if not child:
             fcntl.ioctl(0, termios.TIOCSWINSZ, struct.pack("HHHH", 38, 144, 0, 0))
             os.chdir(self.repo)
-            os.execve(str(launcher / "preview"), ["preview"], self.env)
+            os.execve(str(launcher / kind), [kind], self.env)
         self.addCleanup(os.waitpid, child, 0)
         self.addCleanup(os.close, self.fd)
         self.addCleanup(subprocess.run, ["tmux", "-S", self.socket, "kill-server"],
                         env=self.env.copy(), stderr=subprocess.DEVNULL, timeout=5)
         self.wait(lambda: Path(self.socket).exists())
         self.wait(lambda: self.tmux("list-clients"))
-        self.wait(lambda: "workspace" in self.read())
+        if kind == "preview":
+            self.wait(lambda: "workspace" in self.read())
+
+    def sidebar(self):
+        self.cmd("git", "-C", str(self.repo), "remote", "add", "origin", str(self.repo))
+        self.preview("sidebar")
+        self.wait(lambda: self.tmux("list-panes", "-F", "#{@jmux_sidebar}") == "1")
+        pane = self.tmux("list-clients", "-F", "#{pane_id}")
+        self.wait(lambda: "main" in self.tmux("capture-pane", "-pt", pane))
+        return pane
+
+    def popup_text(self, needle, keys=b""):
+        if keys:
+            self.read()
+            os.write(self.fd, keys)
+        data = ""
+        until = time.monotonic() + 5
+        while time.monotonic() < until and needle not in data:
+            data += self.read()
+        self.assertIn(needle, data, repr(data[-800:]))
+        return data
+
+    def test_sidebar_popup(self):
+        pane = self.sidebar()
+        os.write(self.fd, b"h")
+        self.wait(lambda: "bash" not in self.tmux("capture-pane", "-pt", pane))
+        before = self.tmux("capture-pane", "-pt", pane)
+        self.popup_text("Pinned repositories", b"\x01n")
+        self.assertEqual(self.tmux("capture-pane", "-pt", pane), before)
+        options = self.popup_text("Bug fix", b"\r")
+        self.assertLess(options.index("New worktree"), options.index("Bug fix"))
+        self.popup_text("Describe the bug", b"\x1b[B\r")
+        self.assertEqual(self.tmux("capture-pane", "-pt", pane), before)
+        self.popup_text("Worktrees", b"\x1b")
+        self.popup_text("Pinned repositories", b"\x1b")
+        self.popup_text("q Hide", b"\x1b")
+        self.assertEqual(self.tmux("capture-pane", "-pt", pane), before)
+        os.write(self.fd, b"\t")
+        self.wait(lambda: self.tmux("list-clients", "-F", "#{pane_id}") == "%0")
+        self.popup_text("Pinned repositories", b"\x01n")
+        self.popup_text("q Hide", b"\x1b")
+        self.assertEqual(self.tmux("list-clients", "-F", "#{pane_id}"), "%0")
+        self.assertEqual(self.tmux("capture-pane", "-pt", pane), before)
+
+    def test_sidebar_navigation(self):
+        pane = self.sidebar()
+        def screen():
+            return self.tmux("capture-pane", "-pt", pane)
+
+        self.popup_text("Pinned repositories", b"n")
+        os.write(self.fd, b"\r\rj\rfeat/rail\r")
+        self.wait(lambda: self.tmux("list-clients", "-F", "#{session_name}") == "api/feat-rail")
+        self.assertEqual(self.tmux("display", "-pt", pane, "#{pane_left}"), "0")
+        self.wait(lambda: "feat/rail" in screen())
+        os.write(self.fd, b"echo native-input > native\r")
+        tree = self.home / "dev/wt/api/feat-rail"
+        self.wait(lambda: (tree / "native").exists())
+        os.write(self.fd, b"\x01f")
+        self.wait(lambda: self.tmux("list-clients", "-F", "#{pane_id}") == pane)
+        os.write(self.fd, b"/home\r")
+        self.wait(lambda: self.tmux("list-clients", "-F", "#{session_name}") == "home")
+        self.assertEqual(self.tmux("list-panes", "-a", "-F", "#{@jmux_sidebar}"), "1")
+
+        os.write(self.fd, b"\x01f")
+        self.wait(lambda: self.tmux("list-clients", "-F", "#{pane_id}") == pane)
+        self.wait(lambda: "feat/rail" in screen())
+        self.popup_text("Remove tree", b"Gkd")
+        self.popup_text("q Hide", b"y es\r")
+        self.assertTrue(tree.exists())
+        self.popup_text("Remove tree", b"d")
+        self.popup_text("git:", b"yes\r")
+        self.popup_text("q Hide", b"\x1b")
+        self.assertTrue((tree / "native").exists())
+        self.popup_text("Confirm close", b"x")
+        os.write(self.fd, b"yes\r")
+        self.wait(lambda: self.tmux("list-sessions", "-F", "#{session_name}") == "home")
+        self.wait(lambda: "feat/rail" not in screen())
+        self.assertNotIn("closed", screen())
+        (tree / "native").unlink()
+        self.popup_text("Pinned repositories", b"n")
+        self.popup_text("feat/rail", b"\rjjj")
+        os.write(self.fd, b"dyes\r")
+        self.wait(lambda: not tree.exists())
+
+    def test_sidebar_launcher(self):
+        other = self.home / "storefront"
+        self.cmd("git", "clone", "-q", str(self.repo), str(other))
+        self.cmd("git", "worktree", "add", "-q", "-b", "refunds",
+                 str(self.home / "some tree"), cwd=other)
+        (self.home / "pins").write_text(f"{other}\n{self.repo}\n")
+        editor = self.home / "bin/nvim"
+        editor.write_text("#!/bin/sh\nexec /bin/bash --norc\n")
+        editor.chmod(0o755)
+        pane = self.sidebar()
+
+        def screen():
+            return self.tmux("capture-pane", "-pt", pane)
+
+        self.assertNotIn("storefront", screen())
+        os.write(self.fd, b"q")
+        self.wait(lambda: self.tmux("list-panes", "-F", "#{pane_id}") == "%0")
+        os.write(self.fd, b"\x01n")
+        self.wait(lambda: self.tmux("list-panes", "-F", "#{@jmux_sidebar}") == "1")
+        pane = self.tmux("list-clients", "-F", "#{pane_id}")
+        pins = self.popup_text("storefront")
+        self.assertLess(pins.index("storefront"), pins.rindex("api"))
+        self.assertNotIn("storefront", screen())
+        trees = self.popup_text("refunds", b"\r")
+        self.assertNotIn("home · main", trees)
+        self.popup_text("Classic", b"jjj\r")
+        os.write(self.fd, b"\r")
+        target = "storefront/some tree"
+        self.wait(lambda: self.tmux("list-clients", "-F", "#{session_name}") == target)
+        self.assertEqual(self.tmux("list-windows", "-t", target, "-F", "#{window_name}").splitlines(),
+                         ["nvim", "claude", "shell"])
+        self.wait_ready(target + ":claude")
+        self.wait(lambda: "refunds" in screen())
+        self.popup_text("Pinned repositories", b"\x01n")
+        os.write(self.fd, b"j\rjj\r")
+        self.wait(lambda: self.tmux("list-clients", "-F", "#{session_name}") == "home")
+        self.assertEqual(len(self.tmux("list-sessions").splitlines()), 2)
+
+    def test_sidebar_bug_fix(self):
+        pane = self.sidebar()
+        self.popup_text("Pinned repositories", b"n")
+        self.popup_text("Ctrl+J", b"\rj\r")
+        extra = "Check partial refunds on invoices with multiple items and different currencies."
+        self.popup_text("currencies.", b"Refunds round down\n" + extra.encode())
+        self.popup_text("Branch name", b"\r")
+        self.popup_text("enter a branch name", b"\r")
+        self.popup_text("valid branch name", b"bad name\r")
+        self.popup_text("already exists", b"\x15main\r")
+        preview = self.popup_text("Send to Claude?", b"\x15fix/refund-rounding\r")
+        self.assertIn("fix/refund-rounding", preview)
+        self.assertFalse((self.home / "dev/wt/api/fix-refund-rounding").exists())
+        self.assertEqual(self.tmux("list-sessions", "-F", "#{session_name}"), "home")
+        os.write(self.fd, b"y")
+        self.wait(lambda: (self.home / "args-claude").exists())
+        prompt, = json.loads((self.home / "args-claude").read_text())
+        for phrase in ("Refunds round down\n" + extra, "regression test", "jmux check", "jmux task handoff",
+                       "Draft a PR", "Stop before committing"):
+            self.assertIn(phrase, prompt)
+        self.assertEqual(self.tmux("list-clients", "-F", "#{pane_id}"), pane)
+        self.wait(lambda: "Refunds round down" in self.tmux("capture-pane", "-pt", pane))
+        session = "api/fix-refund-rounding"
+        tree = self.home / "dev/wt/api/fix-refund-rounding"
+        self.assertEqual(self.cmd("git", "branch", "--show-current", cwd=tree), "fix/refund-rounding")
+        self.assertNotIn("JMUX_ASSIGNMENT=", self.tmux("show-environment", "-t", session))
+
+    def task_command(self, worker, *args, expected=0):
+        def output():
+            return self.tmux("capture-pane", "-p", "-S", "-", "-t", worker)
+        before = output().count("task exit")
+        self.tmux("send-keys", "-t", worker, "-l", "task-command " + json.dumps(args))
+        self.tmux("send-keys", "-t", worker, "Enter")
+        self.wait(lambda: output().count("task exit") > before)
+        self.assertIn(f"task exit {expected}", output().splitlines()[-1], output())
+
+    def test_sidebar_review_retry(self):
+        self.server()
+        subprocess.run(["jmux", "task", "new", "fix", "--stdin"], input="Refunds",
+                       text=True, env=self.env, cwd=self.repo, check=True, capture_output=True)
+        shim = self.home / "shim"
+        shim.mkdir()
+        wrapper = shim / "tmux"
+        wrapper.write_text('#!/bin/sh\nif [ "$1" = new-window ] && [ -f "$HOME/fail-window" ]; then exit 1; fi\n'
+                           'PATH="${PATH#*:}" exec tmux "$@"\n')
+        wrapper.chmod(0o755)
+        worker = self.tmux("new-window", "-dP", "-F", "#{pane_id}", "-c", str(self.repo),
+                           "env", f"PATH={shim}:{self.env['PATH']}", "jmux", "run", "--assignment", "auto:fix", "claude")
+        self.wait_ready(worker)
+        (self.repo / "fixed").write_text("fix")
+        self.task_command(worker, "check", "--", "test", "-s", "fixed")
+        handoff = ("task", "handoff", "fix", "--stdin", "--review")
+        (self.home / "fail-window").touch()
+        self.task_command(worker, *handoff, expected=1)
+        (self.home / "fail-window").unlink()
+        db = sqlite3.connect(self.home / ".local/state/jmux/fleet.db")
+        self.addCleanup(db.close)
+        db.execute("""CREATE TRIGGER reject_review BEFORE UPDATE OF reviewer ON delegations
+                      WHEN NEW.reviewer <> '' BEGIN SELECT RAISE(ABORT, 'test'); END""")
+        self.task_command(worker, *handoff, expected=1)
+        db.execute("DROP TRIGGER reject_review")
+        codex = self.home / "bin/codex"
+        original = codex.read_text()
+        codex.write_text("#!/missing-test-interpreter\n")
+        self.task_command(worker, *handoff, expected=1)
+        codex.write_text(original)
+        self.task_command(worker, *handoff)
+        self.wait(lambda: (self.home / "args-codex").exists())
+        self.task_command(worker, *handoff, expected=1)
+
+    def test_sidebar_task_evidence(self):
+        hooks = self.home / ".codex/hooks.json"
+        hooks.write_text(hooks.read_text().replace("$JMUX_RUN", "$FLEET_RUN"))
+        pane = self.sidebar()
+
+        def screen():
+            return self.tmux("capture-pane", "-pt", pane)
+
+        self.popup_text("Pinned repositories", b"n")
+        self.popup_text("Send to Claude?", b"\rj\rFix totals\rbug/totals\r")
+        self.popup_text("Auto review with Codex", b"r")
+        os.write(self.fd, b"y")
+        self.wait(lambda: (self.home / "args-claude").exists())
+        prompt, = json.loads((self.home / "args-claude").read_text())
+        task = prompt.split()[1].rstrip(".")
+        self.assertIn("--review", prompt)
+        session = "api/bug-totals"
+        worker = self.tmux("display", "-pt", session + ":", "#{pane_id}")
+        tree = Path(self.tmux("display", "-pt", worker, "#{session_path}"))
+
+        def run(*args, expected=0):
+            self.task_command(worker, *args, expected=expected)
+
+        self.wait(lambda: "Fix totals" in screen())
+        self.popup_text("No recorded checks", b"G\r")
+        self.event(worker, "UserPromptSubmit")
+        self.event(worker, "Stop", last_assistant_message="All tests passed")
+        handoff = ("task", "handoff", task, "--stdin", "--review")
+        run(*handoff, expected=1)
+        update = self.popup_text("Saved the fix")
+        self.assertIn("missing checks", update)
+        run("check", "--", "true")
+        run(*handoff, expected=1)
+        self.popup_text("no local changes")
+        self.event(worker, "UserPromptSubmit")
+        run("check", "--", "test", "-f", "fixed", expected=1)
+        run("check", "--", "true")
+        run(*handoff, expected=1)
+        self.popup_text("failed")
+        self.wait(lambda: "Check failed" in " ".join(screen().split()))
+        sidebar = screen().expandtabs()
+        for label in ("bug/totals", "Claude", "Fix totals"):
+            self.assertRegex(sidebar, label + r" +working")
+        self.assertEqual(sidebar.count("failed"), 1)
+        self.assertIn("1 check alert", sidebar)
+        self.event(worker, "Stop")
+        self.wait(lambda: "Fix totals blocked" in " ".join(screen().split()))
+        self.assertIn("1 needs me", screen())
+        self.event(worker, "UserPromptSubmit")
+        (tree / "fixed").write_text("fix")
+        run(*handoff, expected=1)
+        self.popup_text("stale checks")
+        self.assertFalse((self.home / "args-codex").exists())
+        run("check", "--", "test", "-s", "fixed")
+        run(*handoff)
+        self.wait(lambda: "Check" not in screen())
+        self.wait(lambda: (self.home / "args-codex").exists())
+        run(*handoff, expected=1)
+        review, = json.loads((self.home / "args-codex").read_text())
+        self.assertIn("Do not modify", review)
+        panes = self.tmux("list-panes", "-st", session, "-F", "#{pane_id}").splitlines()
+        self.assertEqual(len(panes), 2)
+        panes.remove(worker)
+        reviewer, = panes
+        self.event(reviewer, "UserPromptSubmit")
+        self.wait(lambda: "Codex working" in " ".join(screen().split()))
+        self.event(reviewer, "Stop", last_assistant_message="Approved")
+        self.assertNotIn("Approved", self.popup_text("replied · inspect feedback"))
+        self.event(reviewer, "SessionEnd")
+        self.popup_text("q Hide", b"q")
+        self.wait(lambda: "feedback" in screen())
+        self.assertIn("Codex replied", self.popup_text("offline", b"\r"))
+        self.assertEqual(self.tmux("list-clients", "-F", "#{pane_id}"), pane)
+
+    def test_sidebar_setups(self):
+        pane = self.sidebar()
+        self.popup_text("Edit setup", b"pe")
+        os.write(self.fd, b"34\t\rStudio\r")
+        self.wait(lambda: "Studio" in self.tmux("capture-pane", "-pt", pane))
+        os.write(self.fd, b"q")
+        self.wait(lambda: self.tmux("list-panes", "-F", "#{pane_id}") == "%0")
+        os.write(self.fd, b"\x01f")
+        self.wait(lambda: self.tmux("list-panes", "-F", "#{@jmux_sidebar}") == "1")
+        pane = self.tmux("list-clients", "-F", "#{pane_id}")
+        self.wait(lambda: "main" in self.tmux("capture-pane", "-pt", pane))
+        os.write(self.fd, b"pppppw")
+        self.wait(lambda: len(self.tmux("list-panes", "-F", "#{pane_id}").splitlines()) == 4)
+        self.wait(lambda: "Codex" in self.tmux("capture-pane", "-pt", pane))
+        self.assertIn("Claude", self.tmux("capture-pane", "-pt", pane))
+        os.write(self.fd, b"\x01f")
+        self.wait(lambda: self.tmux("list-clients", "-F", "#{pane_id}") == pane)
+        os.write(self.fd, b"/codex\r")
+        self.wait(lambda: self.tmux("list-clients", "-F", "#{pane_id}") != pane)
+        os.write(self.fd, b"input direct\r")
+        self.wait(lambda: (self.home / "input-codex").exists())
+
+    def test_sidebar_task(self):
+        pane = self.sidebar()
+        self.popup_text("Task branch", b"t")
+        self.popup_text("Task for Claude", b"quick\r")
+        self.popup_text("Keep the tests", b"\x1b[200~Fix $(touch bad)\r\n\r\nKeep the tests\x1b[201~")
+        self.popup_text("Send to Claude?", b"\r")
+        tree = self.home / "dev/wt/api/quick"
+        self.assertFalse(tree.exists())
+        os.write(self.fd, b"y")
+        self.wait_ready_after_launch("api/quick")
+        prompt, = json.loads((self.home / "args-claude").read_text())
+        self.assertIn("Fix $(touch bad)\n\nKeep the tests", prompt)
+        self.assertIn("Draft a PR", prompt)
+        self.assertFalse((tree / "bad").exists())
+        self.assertEqual(self.tmux("list-clients", "-F", "#{pane_id}"), pane)
+        self.wait(lambda: "Fix $(touch bad)" in self.tmux("capture-pane", "-pt", pane))
+        self.assertIn("task-", self.popup_text("Latest handoff", b"G\r"))
+        self.popup_text("q Hide", b"q")
+        self.popup_text("Ask Codex", b"ar")
+        os.write(self.fd, b"y")
+        self.wait(lambda: (self.home / "args-codex").exists())
+        review, = json.loads((self.home / "args-codex").read_text())
+        self.assertIn("Do not modify", review)
+        self.assertEqual(len(self.tmux("list-panes", "-st", "api/quick").splitlines()), 2)
+
+    def wait_ready_after_launch(self, name):
+        self.wait(lambda: name in self.tmux("list-sessions", "-F", "#{session_name}"))
+        self.wait_ready(name + ":")
 
     def test_preview_pins_and_changes(self):
         self.cmd("git", "worktree", "add", "-q", "-b", "second", str(self.home / "second"), cwd=self.repo)

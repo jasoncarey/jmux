@@ -2,15 +2,18 @@
 package provider
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
+	"strings"
 	"syscall"
 	"time"
 
 	"github.com/jasoncarey/jmux/internal/cleanup"
 	"github.com/jasoncarey/jmux/internal/diagnostic"
 	"github.com/jasoncarey/jmux/internal/store"
+	"github.com/jasoncarey/jmux/internal/task"
 	"github.com/jasoncarey/jmux/internal/tmux"
 	"github.com/jasoncarey/jmux/internal/transcript"
 )
@@ -19,10 +22,16 @@ func Supported(name string) bool {
 	return name == "claude" || name == "codex"
 }
 
-func Launch(db *store.DB, args []string) error {
+func Launch(db *store.DB, args []string) (err error) {
 	pane, server := os.Getenv("TMUX_PANE"), tmux.ServerID()
 	var archive transcript.Link
-	if len(args) > 0 && args[0] == "--task" {
+	var assignment string
+	if len(args) > 0 && args[0] == "--assignment" {
+		if len(args) < 3 || args[1] == "" || pane == "" || server == "" {
+			return fmt.Errorf("expected a sidebar task and provider in tmux")
+		}
+		assignment, args = args[1], args[2:]
+	} else if len(args) > 0 && args[0] == "--task" {
 		if len(args) < 3 || !Supported(args[2]) {
 			return fmt.Errorf("usage: jmux run --task ID claude|codex [args...]")
 		}
@@ -68,8 +77,17 @@ func Launch(db *store.DB, args []string) error {
 		if err = archive.Register(tx, id); err != nil {
 			return err
 		}
+		if assignment != "" {
+			if err = task.RegisterAgent(tx, cwd, id, provider, assignment); err != nil {
+				return err
+			}
+		}
 		if err = tx.Commit(); err != nil {
 			return err
+		}
+		if strings.HasPrefix(assignment, "auto-review:") {
+			// A successful exec replaces this process without running defers.
+			defer func() { err = errors.Join(err, task.ReviewerExecFailed(db, id)) }()
 		}
 		if err := os.Setenv("JMUX_RUN", id); err != nil {
 			return err
@@ -77,7 +95,8 @@ func Launch(db *store.DB, args []string) error {
 		if err := os.Setenv("JMUX_BIN", exe); err != nil {
 			return err
 		}
-		if os.Getenv("JMUX_LEGACY_HOOKS") == "1" || (provider == "codex" && os.Getenv("JMUX_PREVIEW_BIN") != "") {
+		experiment := os.Getenv("JMUX_PREVIEW_BIN") != "" || os.Getenv("JMUX_SIDEBAR_BIN") != ""
+		if os.Getenv("JMUX_LEGACY_HOOKS") == "1" || provider == "codex" && experiment {
 			if err := os.Setenv("FLEET_RUN", id); err != nil {
 				return err
 			}

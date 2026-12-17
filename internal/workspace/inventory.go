@@ -82,21 +82,34 @@ func pinnedPaths() ([]string, error) {
 }
 
 func inventory(s attention.Snapshot, origin string) ([]item, error) {
-	paths, err := pinnedPaths()
+	trees, err := discover(s, origin)
 	if err != nil {
 		return nil, err
 	}
-	pins := paths
-	sessions := map[string]string{}
+	return combine(s, trees), nil
+}
+
+func discover(s attention.Snapshot, origin string) (map[string]item, error) {
+	pins, err := pinnedPaths()
+	if err != nil {
+		return nil, err
+	}
+	paths := append(pins, canonical(origin))
 	for _, p := range s.Panes {
-		sessions[p.Name] = canonical(p.Path)
+		paths = append(paths, canonical(p.Path))
 	}
-	for _, path := range sessions {
-		paths = append(paths, path)
-	}
-	paths = append(paths, canonical(origin))
 	trees := worktrees(paths)
 	markPins(trees, pins)
+	return trees, nil
+}
+
+func combine(s attention.Snapshot, trees map[string]item) []item {
+	sessions := map[string]string{}
+	for _, p := range s.Panes {
+		if _, ok := sessions[p.Name]; !ok {
+			sessions[p.Name] = canonical(p.Path)
+		}
+	}
 	runs := map[string][]attention.Run{}
 	for _, r := range s.Runs {
 		name := s.Panes[r.Pane].Name
@@ -111,14 +124,17 @@ func inventory(s attention.Snapshot, origin string) ([]item, error) {
 		t.runs = runs[name]
 		items = append(items, t)
 	}
+	open := map[string]bool{}
 	for _, path := range sessions {
-		delete(trees, path)
+		open[path] = true
 	}
 	for _, t := range trees {
-		items = append(items, t)
+		if !open[t.path] {
+			items = append(items, t)
+		}
 	}
 	slices.SortFunc(items, compareItems)
-	return items, nil
+	return items
 }
 
 func worktrees(paths []string) map[string]item {
