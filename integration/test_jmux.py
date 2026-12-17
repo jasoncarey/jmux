@@ -962,6 +962,22 @@ esac
         self.assertNotIn("Fix retry delay", log)
         self.assertIn("handoff.send", log)
 
+    def test_concurrent_reviewer_views_use_default_state(self):
+        self.preview()
+        os.write(self.fd, b"\r")
+        self.wait(lambda: self.tmux("list-clients", "-F", "#{session_name}") == "api")
+        client = self.tmux("list-clients", "-F", "#{client_name}")
+        state = self.home / "state"
+        self.env.update(TMUX=f"{self.socket},{self.tmux('display', '-p', '#{pid}')},0",
+                        XDG_STATE_HOME=str(state))
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            switches = [pool.submit(self.cmd, "jmux", "view", "reviewer", client) for _ in range(2)]
+            for switch in switches:
+                switch.result()
+        roles = self.tmux("list-panes", "-s", "-t", "api:", "-F", "#{@jmux_role}").splitlines()
+        self.assertEqual(roles.count("reviewer"), 1)
+        self.assertTrue((state / "jmux/views.lock").is_file())
+
     def test_preview_view_reuse(self):
         git = self.home / "bin/lazygit"
         git.write_text("#!/bin/sh\necho git-ready\nexec sleep 120\n")

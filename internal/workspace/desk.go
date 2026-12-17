@@ -202,16 +202,18 @@ func focusView(e entry, action, client string, editor *string) error {
 	if err != nil {
 		return err
 	}
-	// tmux runs view shortcuts in parallel. Lock through discovery and role assignment.
-	if root := os.Getenv("JMUX_STATE_DIR"); root != "" {
-		start := time.Now()
-		lock, err := lockViews(root)
-		diagnostic.Record("view.lock", start, err, "session", session)
-		if err != nil {
-			return err
-		}
-		defer cleanup.Close(lock)
+	root, err := store.StateDir()
+	if err != nil {
+		return err
 	}
+	start := time.Now()
+	lock, err := lockViews(root)
+	diagnostic.Record("view.lock", start, err, "session", session)
+	if err != nil {
+		return err
+	}
+	defer cleanup.Close(lock)
+
 	panes, err := deskPanes(session)
 	if err != nil {
 		return err
@@ -354,6 +356,9 @@ func switchEditorTab(pane string, diff bool) error {
 }
 
 func lockViews(root string) (*os.File, error) {
+	if err := os.MkdirAll(root, 0700); err != nil {
+		return nil, err
+	}
 	lock, err := os.OpenFile(filepath.Join(root, "views.lock"), os.O_CREATE|os.O_RDWR, 0600)
 	if err != nil {
 		return nil, err
