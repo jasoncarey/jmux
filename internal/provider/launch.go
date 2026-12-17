@@ -6,8 +6,10 @@ import (
 	"os"
 	"os/exec"
 	"syscall"
+	"time"
 
 	"github.com/jasoncarey/jmux/internal/cleanup"
+	"github.com/jasoncarey/jmux/internal/diagnostic"
 	"github.com/jasoncarey/jmux/internal/store"
 	"github.com/jasoncarey/jmux/internal/tmux"
 	"github.com/jasoncarey/jmux/internal/transcript"
@@ -75,7 +77,7 @@ func Launch(db *store.DB, args []string) error {
 		if err := os.Setenv("JMUX_BIN", exe); err != nil {
 			return err
 		}
-		if os.Getenv("JMUX_LEGACY_HOOKS") == "1" {
+		if os.Getenv("JMUX_LEGACY_HOOKS") == "1" || (provider == "codex" && os.Getenv("JMUX_PREVIEW_BIN") != "") {
 			if err := os.Setenv("FLEET_RUN", id); err != nil {
 				return err
 			}
@@ -84,5 +86,6 @@ func Launch(db *store.DB, args []string) error {
 			args = append([]string{provider, "--settings", HookConfig(provider)}, args[1:]...)
 		}
 	}
+	diagnostic.Record("provider.launch", time.Time{}, nil, "provider", provider)
 	return syscall.Exec(path, args, os.Environ())
 }

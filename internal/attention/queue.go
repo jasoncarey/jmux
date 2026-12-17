@@ -10,6 +10,7 @@ import (
 type Pane struct {
 	Name, Path string
 	focused    bool
+	HasReview  bool
 }
 
 type Run struct {

@@ -27,31 +27,9 @@ func Open(path, branch, client string) error {
 	if err != nil {
 		return err
 	}
-	root, err := mainTree(path)
+	path, name, err := prepare(path, branch)
 	if err != nil {
 		return err
-	}
-	path = canonical(path)
-	if branch != "" {
-		path, err = newTreePath(root, branch)
-		if err != nil {
-			return err
-		}
-	}
-	name, err := sessionName(root, path)
-	if err != nil {
-		return err
-	}
-	if branch != "" {
-		if err = os.MkdirAll(filepath.Dir(path), 0755); err != nil {
-			return err
-		}
-		if err = command.Interactive("git", "-C", root, "fetch", "--quiet", "origin", "HEAD"); err != nil {
-			return err
-		}
-		if err = command.Interactive("git", "-C", root, "worktree", "add", "--no-track", "-b", branch, path, "FETCH_HEAD"); err != nil {
-			return err
-		}
 	}
 	if err = tmux.Run("new-session", "-d", "-s", name, "-c", path, "-n", "nvim"); err != nil {
 		return err
@@ -67,6 +45,36 @@ func Open(path, branch, client string) error {
 		return err
 	}
 	return tmux.Run("switch-client", "-c", client, "-t", target)
+}
+
+func prepare(path, branch string) (string, string, error) {
+	root, err := mainTree(path)
+	if err != nil {
+		return "", "", err
+	}
+	path = canonical(path)
+	if branch != "" {
+		path, err = newTreePath(root, branch)
+		if err != nil {
+			return "", "", err
+		}
+	}
+	name, err := sessionName(root, path)
+	if err != nil {
+		return "", "", err
+	}
+	if branch != "" {
+		if err = os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+			return "", "", err
+		}
+		if err = command.Interactive("git", "-C", root, "fetch", "--quiet", "origin", "HEAD"); err != nil {
+			return "", "", err
+		}
+		if err = command.Interactive("git", "-C", root, "worktree", "add", "--no-track", "-b", branch, path, "FETCH_HEAD"); err != nil {
+			return "", "", err
+		}
+	}
+	return path, name, nil
 }
 
 func mainTree(path string) (string, error) {

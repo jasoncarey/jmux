@@ -27,6 +27,7 @@ class Jmux(unittest.TestCase):
         self.socket = str(self.home / "test.sock")
         self.env = {
             "HOME": str(self.home),
+            "TMUX_TMPDIR": str(self.home),
             "PATH": f"{self.home}/bin:{SOURCE}/bin:{os.environ['PATH']}",
             "USER": os.environ.get("USER", "test"),
             "TERM": "xterm-256color",
@@ -48,6 +49,15 @@ config = sys.argv[2] if len(sys.argv)>1 else (pathlib.Path.home()/".codex/hooks.
 hooks = json.loads(config)["hooks"]
 print("ready", flush=True)
 for line in sys.stdin:
+    if line.startswith("input "):
+        with (pathlib.Path.home() / ("input-"+pathlib.Path(sys.argv[0]).name)).open("a") as f:
+            f.write(line)
+        print("received", flush=True)
+        continue
+    if line.startswith("Review feedback."):
+        with (pathlib.Path.home() / "received").open("a") as f:
+            f.write(line)
+        continue
     event = json.loads(line)
     cmd = hooks[event["hook_event_name"]][0]["hooks"][0]["command"]
     subprocess.run(["/bin/sh","-c",cmd],input=line,text=True,check=True)
@@ -108,7 +118,7 @@ for line in sys.stdin:
             print("screen tail", repr(self.read()[-900:]))
             print("messages", self.tmux("show-messages")[:900])
             print("clients", self.tmux("list-clients", "-F", "#{client_name} #{client_tty} #{pane_id} #{session_name}"))
-            print("list", self.cmd("jmux", "list"))
+            print("sessions", self.tmux("list-sessions", "-F", "#{session_name}"))
         self.fail(f"timed out: {self.tmux('list-panes','-a')}")
 
     def test_hook_ignores_unavailable_store(self):
@@ -754,6 +764,531 @@ print('{"findings":[]}')"""
         self.assertEqual(len(rows), 1)
         ident = rows[0].split()[0]
         self.assertEqual(self.cmd("jmux", "transcript", "show", ident, cwd=self.repo), long.read_text().strip())
+
+    def preview(self):
+        launcher = self.home / "integrations"
+        launcher.mkdir()
+        for file in ("preview", "preview.conf"):
+            (launcher / file).symlink_to(SOURCE / "integrations" / file)
+        (self.home / "bin/jmux-preview").symlink_to(SOURCE / "bin/jmux")
+        self.socket = str(self.home / ".local/state/jmux-preview/preview.sock")
+        child, self.fd = pty.fork()
+        if not child:
+            fcntl.ioctl(0, termios.TIOCSWINSZ, struct.pack("HHHH", 38, 144, 0, 0))
+            os.chdir(self.repo)
+            os.execve(str(launcher / "preview"), ["preview"], self.env)
+        self.addCleanup(os.waitpid, child, 0)
+        self.addCleanup(os.close, self.fd)
+        self.addCleanup(subprocess.run, ["tmux", "-S", self.socket, "kill-server"],
+                        env=self.env.copy(), stderr=subprocess.DEVNULL, timeout=5)
+        self.wait(lambda: Path(self.socket).exists())
+        self.wait(lambda: self.tmux("list-clients"))
+        self.wait(lambda: "workspace" in self.read())
+
+    def test_preview_pins_and_changes(self):
+        self.cmd("git", "worktree", "add", "-q", "-b", "second", str(self.home / "second"), cwd=self.repo)
+        for name in ("a.txt", "b.txt"):
+            (self.repo / name).write_text(name)
+        self.preview()
+        self.wait(lambda: "a.txt" in self.read())
+        os.write(self.fd, b"\x1b[C")
+        self.wait(lambda: "sidebar" in self.read())
+        os.write(self.fd, b"\x1b[B")
+        self.wait(lambda: "b.txt" in self.read())
+        os.write(self.fd, b"\x1b[D")
+        self.wait(lambda: "select" in self.read())
+        os.write(self.fd, b"/second\r")
+        self.wait(lambda: "Working tree clean" in self.read())
+        os.write(self.fd, b"\x02")
+        self.wait(lambda: "Pins" in self.read())
+        os.write(self.fd, b"\x1b")
+        self.wait(lambda: "second" in self.read())
+        os.write(self.fd, b"\x02")
+        self.wait(lambda: "Pins" in self.read())
+        os.write(self.fd, b"\r")
+        self.wait(lambda: self.tmux("list-clients", "-F", "#{session_path}") == str(self.repo))
+
+    def test_preview_vim_keys(self):
+        (self.repo / "a.txt").write_text("first block\n" * 28 + "second block\n" * 72)
+        self.cmd("git", "add", "a.txt", cwd=self.repo)
+        (self.repo / "b.txt").write_text("untracked")
+        self.preview()
+        self.wait(lambda: "first block" in self.read())
+        for key, expected in (
+            (b"l", "sidebar"),
+            (b"j", "Untracked"),
+            (b"k", "first block"),
+            (b"h", "select"),
+            (b"\x0c", "sidebar"),
+            (b"\x04", "second block"),
+            (b"\x15", "@@"),
+            (b"\x0a", "Untracked"),
+            (b"\x0b", "first block"),
+            (b"\x08", "select"),
+            (b"/mainx", "No matches"),
+            (b"\x7f", "first block"),
+            (b"\r", "Filter"),
+            (b"\x17", "Launcher"),
+        ):
+            with self.subTest(key=key):
+                os.write(self.fd, key)
+                self.wait(lambda expected=expected: expected in self.read())
+
+    def test_preview_pull_request(self):
+        self.cmd("git", "remote", "add", "origin", str(self.repo), cwd=self.repo)
+        head = self.cmd("git", "rev-parse", "HEAD", cwd=self.repo)
+        self.cmd("git", "update-ref", "refs/pull/42/head", head, cwd=self.repo)
+        request = {"number": 42, "title": "Fix backoff", "headRefOid": head,
+                   "headRefName": "feature", "baseRefName": "main", "author": {"login": "test"}}
+        (self.home / "requests").write_text(json.dumps([request]))
+        gh = self.home / "bin/gh"
+        gh.write_text("""#!/bin/sh
+set -eu
+test "$PWD" = "$HOME/api"
+case "$1 $2" in
+    'pr list') cat "$HOME/requests";;
+    'pr create') touch "$HOME/created";;
+    *) exit 1;;
+esac
+""")
+        gh.chmod(0o755)
+        editor = self.home / "bin/nvim"
+        editor.write_text('#!/bin/sh\nprintf "%s" "$*" > "$HOME/reviewed"\n')
+        editor.chmod(0o755)
+        self.preview()
+        os.write(self.fd, b"\x0f")
+        self.wait(lambda: "Fix backoff" in self.read())
+        os.write(self.fd, b"q")
+        self.wait(lambda: "workspace" in self.read())
+        os.write(self.fd, b"\x0f")
+        self.wait(lambda: "Fix backoff" in self.read())
+        os.write(self.fd, b"\r")
+        self.wait(lambda: (self.home / "reviewed").exists())
+        self.assertEqual((self.home / "reviewed").read_text(), "-c CodeDiff pr 42")
+        self.wait(lambda: "Fix backoff" in self.read())
+        os.write(self.fd, b"\x0e")
+        self.wait(lambda: (self.home / "created").exists())
+        self.wait(lambda: "Fix backoff" in self.read())
+        os.write(self.fd, b"\x17")
+        self.wait(lambda: "Detached checkout ready" in self.read())
+        tree = self.home / "dev/wt/api/pr-42"
+        self.assertEqual(self.cmd("git", "rev-parse", "HEAD", cwd=tree), head)
+        self.assertEqual(self.cmd("git", "branch", "--show-current", cwd=tree), "")
+        self.assertEqual(self.cmd("git", "branch", "--show-current", cwd=self.repo), "main")
+        self.assertEqual(self.tmux("list-sessions", "-F", "#{session_name}"), "home")
+
+    def test_preview_draft(self):
+        self.preview()
+        os.write(self.fd, b"\r")
+        self.wait(lambda: self.tmux("list-clients", "-F", "#{session_name}") == "api")
+        pane = self.tmux("display", "-p", "-t", "api:Agents", "#{pane_id}")
+        self.wait_ready(pane)
+        self.tmux("set-buffer", "failure\n\x1b[31mretry\x1b[0m\r")
+        self.read()
+        os.write(self.fd, b"\x01f")
+        self.wait(lambda: "workspace" in self.read())
+        os.write(self.fd, b"\x19")
+        self.wait(lambda: "Draft for Claude" in self.read())
+        self.assertNotIn("failure", self.tmux("capture-pane", "-p", "-t", pane))
+        os.write(self.fd, b"\r")
+        self.wait(lambda: "Terminal output: failure  /  retry" in self.tmux("capture-pane", "-p", "-t", pane))
+        self.assertIn("ready", self.tmux("capture-pane", "-p", "-t", pane))
+
+    def preview_panes(self):
+        return dict(line.split(" ", 1) for line in self.tmux(
+            "list-panes", "-t", "api:Agents", "-F", "#{@jmux_role} #{pane_id}").splitlines())
+
+    def test_preview_handoff(self):
+        received = self.home / "received"
+        self.preview()
+        os.write(self.fd, b"\r")
+        self.wait(lambda: self.tmux("list-clients", "-F", "#{session_name}") == "api")
+        os.write(self.fd, b"\x01r")
+        self.wait(lambda: "review-shell" in self.preview_panes())
+        panes = self.preview_panes()
+        main, reviewer = panes["implement"], panes["reviewer"]
+        for pane in (main, reviewer):
+            self.wait_ready(pane)
+            self.event(pane, "SessionStart")
+        self.event(reviewer, "UserPromptSubmit", turn_id="r1")
+        self.event(reviewer, "Stop", turn_id="r1", last_assistant_message="Fix retry delay.\nAdd a test.")
+        self.assertTrue(self.tmux("show-options", "-pqv", "-t", reviewer, "@jmux_findings"))
+        self.read()
+        os.write(self.fd, b"\x01f")
+        self.wait(lambda: "Preview feedback" in self.read())
+
+        def preview():
+            os.write(self.fd, b"H")
+            self.wait(lambda: "Fix retry delay" in self.read())
+
+        preview()
+        os.write(self.fd, b"q")
+        self.wait(lambda: "workspace" in self.read())
+        preview()
+        self.event(main, "UserPromptSubmit", turn_id="m1")
+        os.write(self.fd, b"y")
+        self.wait(lambda: "workspace" in self.read())
+        self.assertFalse(received.exists())
+        self.event(main, "Stop", turn_id="m1")
+        preview()
+        os.write(self.fd, b"yy")
+        self.wait(received.exists)
+        os.write(self.fd, b"H")
+        self.wait(lambda: "no pending review" in self.read())
+        lines = received.read_text().splitlines()
+        self.assertEqual(len(lines), 1)
+        self.assertTrue(lines[0].endswith("Fix retry delay. Add a test."))
+        log = (Path(self.socket).parent / "events.jsonl").read_text()
+        self.assertNotIn("Fix retry delay", log)
+        self.assertIn("handoff.send", log)
+
+    def test_preview_view_reuse(self):
+        git = self.home / "bin/lazygit"
+        git.write_text("#!/bin/sh\necho git-ready\nexec sleep 120\n")
+        git.chmod(0o755)
+        self.preview()
+        os.write(self.fd, b"\r")
+        self.wait(lambda: self.tmux("list-clients", "-F", "#{session_name}") == "api")
+        client = self.tmux("list-clients", "-F", "#{client_name}")
+        self.env.update(TMUX=f"{self.socket},{self.tmux('display', '-p', '#{pid}')},0",
+                        JMUX_STATE_DIR=str(Path(self.socket).parent),
+                        JMUX_PREVIEW_BIN=str(self.home / "bin/jmux-preview"))
+
+        def open_git(_):
+            self.cmd("jmux", "view", "lazygit", client)
+
+        def git_panes():
+            return [line for line in self.tmux("list-panes", "-s", "-t", "api:",
+                    "-F", "#{@jmux_role} #{pane_id} #{pane_pid}").splitlines() if line.startswith("lazygit ")]
+
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            list(pool.map(open_git, range(6)))
+        first = git_panes()
+        self.assertEqual(len(first), 1)
+        os.write(self.fd, b"\x01f")
+        self.wait(lambda: "workspace" in self.read())
+        os.write(self.fd, b"\r")
+        self.wait(lambda: "git-ready" in self.read())
+        open_git(0)
+        self.assertEqual(git_panes(), first)
+        git_pid = first[0].split()[-1]
+        self.read()
+        os.write(self.fd, b"\x01p")
+        self.wait(lambda: f"PID {git_pid}" in self.read())
+        os.write(self.fd, b"x")
+        self.wait(lambda: "Stop PID" in self.read())
+        os.write(self.fd, b"n")
+        self.wait(lambda: "refresh" in self.read())
+        self.assertEqual(git_panes(), first)
+        os.write(self.fd, b"x")
+        self.wait(lambda: f"Stop PID {git_pid}" in self.read())
+        os.write(self.fd, b"y")
+        self.wait(lambda: not git_panes())
+        os.write(self.fd, b"q")
+        self.wait(lambda: "Tests" in self.read())
+        self.assertEqual(set(self.preview_panes()), {"implement", "shell"})
+        os.write(self.fd, b"\x01f")
+        self.wait(lambda: "workspace" in self.read())
+        os.write(self.fd, b"P")
+        self.wait(lambda: "Processes" in self.read())
+        os.write(self.fd, b"q")
+        self.wait(lambda: "workspace" in self.read())
+
+    def test_preview_quick_review(self):
+        self.cmd("git", "switch", "-c", "feature", cwd=self.repo)
+        change = self.repo / "client.go"
+        change.write_text("committed cap\n")
+        self.cmd("git", "add", ".", cwd=self.repo)
+        self.cmd("git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                 "commit", "-qm", "retry", cwd=self.repo)
+        change.write_text("local retry\n")
+        gh = self.home / "bin/gh"
+        gh.write_text('#!/bin/sh\nset -eu\ntest "$PWD" = "$HOME/api"\ntest "$*" = "pr create"\ntouch "$HOME/pr-wizard"\n')
+        gh.chmod(0o755)
+        self.preview()
+        self.wait(lambda: "local retry" in self.read())
+        os.write(self.fd, b"b")
+        self.wait(lambda: "Branch · main" in self.read())
+        os.write(self.fd, b"l")
+        self.wait(lambda: "sidebar" in self.read())
+        os.write(self.fd, b"b")
+        self.wait(lambda: "local retry" in self.read())
+        os.write(self.fd, b"c")
+        self.wait(lambda: (self.home / "pr-wizard").exists())
+        self.wait(lambda: "GitHub CLI finished" in self.read())
+        self.assertEqual(self.tmux("list-sessions", "-F", "#{session_name}"), "home")
+        self.assertEqual(change.read_text(), "local retry\n")
+
+    def test_preview_agent_navigation(self):
+        (self.repo / "file.txt").write_text("changed")
+        fake = self.home / "bin/claude"
+        fake.write_text(fake.read_text().replace(
+            'print("ready", flush=True)', 'for n in range(80): print(f"output {n}", flush=True)'))
+        self.preview()
+        os.write(self.fd, b"\r")
+        self.wait(lambda: self.tmux("list-clients", "-F", "#{session_name}") == "api")
+        main = self.preview_panes()["implement"]
+        self.wait(lambda: "output 79" in self.tmux("capture-pane", "-p", "-t", main))
+        self.read()
+        os.write(self.fd, b"\x01f")
+        self.wait(lambda: "output 79" in self.read())
+        for key, expected in (
+            (b"l", "scroll"),
+            (b"k", "lines up"),
+            (b"j", "output 79"),
+            (b"l", "hunk"),
+            (b"h", "output 79"),
+            (b"h", "select"),
+            (b"l", "scroll"),
+            (b"\r", "INPUT"),
+        ):
+            with self.subTest(key=key, expected=expected):
+                os.write(self.fd, key)
+                self.wait(lambda expected=expected: expected in self.read())
+        os.write(self.fd, b"input only this\r")
+        received = self.home / "input-claude"
+        self.wait(received.exists)
+        self.assertEqual(received.read_text(), "input only this\n")
+
+    def test_preview_agent_input(self):
+        (self.repo / "file.txt").write_text("one")
+        self.preview()
+        os.write(self.fd, b"i")
+        self.wait(lambda: "INPUT" in self.read())
+        self.assertEqual(self.tmux("list-clients", "-F", "#{session_name}"), "home")
+        main = self.preview_panes()["implement"]
+        self.wait_ready(main)
+        self.wait(lambda: "ready" in self.read())
+        line = "input hjkl /? X q Café ;"
+        os.write(self.fd, line.encode() + b"\x1b[200~ pasted\x1b[201~\r")
+        first = self.home / "input-claude"
+        self.wait(first.exists)
+        self.assertEqual(first.read_text(), line + " pasted\n")
+        os.write(self.fd, b"\x1b")
+        self.wait(lambda: "select" in self.read())
+        os.write(self.fd, b"r")
+        self.wait(lambda: "INPUT" in self.read())
+        self.wait(lambda: "ready" in self.read())
+        os.write(self.fd, b"input review this\r")
+        second = self.home / "input-codex"
+        self.wait(second.exists)
+        self.assertEqual(second.read_text(), "input review this\n")
+        self.assertEqual(self.preview_panes()["implement"], main)
+        reviewer = self.tmux("display", "-p", "-t", "api:Review", "#{pane_id}")
+        self.tmux("set-option", "-w", "-t", reviewer, "synchronize-panes", "on")
+        os.write(self.fd, b"input must not send\r")
+        self.wait(lambda: "Input paused" in self.read())
+        self.assertNotIn("must not send", self.tmux("capture-pane", "-p", "-t", reviewer))
+        self.tmux("set-option", "-w", "-t", reviewer, "synchronize-panes", "off")
+        os.write(self.fd, b"\x1b")
+        self.wait(lambda: "select" in self.read())
+        os.write(self.fd, b"\x12")
+        self.wait(lambda: self.preview_panes().get("reviewer") == reviewer)
+        self.wait(lambda: self.tmux("list-clients", "-F", "#{pane_id}") == reviewer)
+        os.write(self.fd, b"\x011")
+        self.wait(lambda: self.tmux("list-clients", "-F", "#{pane_id}") == main)
+        os.write(self.fd, b"input partial ")
+        self.wait(lambda: "input partial" in self.tmux("capture-pane", "-p", "-t", main))
+        self.read()
+        os.write(self.fd, b"\x01f")
+        self.wait(lambda: "input partial" in self.read())
+        os.write(self.fd, b"i")
+        self.wait(lambda: "INPUT" in self.read())
+        draft = "continued" * 10
+        os.write(self.fd, draft.encode() + b"\x1b")
+        self.wait(lambda: "select" in self.read())
+        os.write(self.fd, b"q")
+        self.wait(lambda: "continued" in self.read())
+        self.assertEqual(self.preview_panes()["implement"], main)
+        os.write(self.fd, b" done\r")
+        self.wait(lambda: first.read_text().endswith(f"input partial {draft} done\n"))
+        log = (Path(self.socket).parent / "events.jsonl").read_text()
+        self.assertNotIn("continued", log)
+        self.assertNotIn("review this", log)
+        self.assertNotIn("Café", log)
+
+    def test_preview_close(self):
+        self.preview()
+        self.assertIn("#1a1b26", self.tmux("show-options", "-gv", "popup-style"))
+        os.write(self.fd, b"\r")
+        self.wait(lambda: self.tmux("list-clients", "-F", "#{session_name}") == "api")
+        main = self.preview_panes()["implement"]
+        self.wait_ready(main)
+        os.write(self.fd, b"\x01l")
+        self.wait(lambda: self.tmux("list-clients", "-F", "#{pane_id}") != main)
+        os.write(self.fd, b"\x01x")
+        self.wait(lambda: "Close pane" in self.read())
+        os.write(self.fd, b"y")
+        self.wait(lambda: self.preview_panes() == {"implement": main})
+        os.write(self.fd, b"\x01X")
+        self.wait(lambda: "Close session" in self.read())
+        os.write(self.fd, b"n")
+        self.assertEqual(self.preview_panes()["implement"], main)
+        os.write(self.fd, b"\x01f")
+        self.wait(lambda: "ready" in self.read())
+        os.write(self.fd, b"X")
+        self.wait(lambda: "Stop all panes" in self.read())
+        os.write(self.fd, b"n")
+        self.wait(lambda: "close session" in self.read())
+        self.assertEqual(self.preview_panes()["implement"], main)
+        os.write(self.fd, b"Xy")
+        self.wait(lambda: self.tmux("list-sessions", "-F", "#{session_name}") == "home")
+        self.assertTrue((self.repo / ".git").is_dir())
+
+    def test_preview_slow_diff(self):
+        init = self.home / ".config/nvim/init.lua"
+        init.parent.mkdir(parents=True)
+        init.write_text("""
+vim.opt.shadafile = "NONE"
+vim.api.nvim_create_user_command("CodeDiff", function()
+    vim.uv.sleep(4400)
+    vim.api.nvim_buf_set_lines(0, 0, -1, false, {"slow diff opened"})
+end, {})
+""")
+        self.preview()
+        os.write(self.fd, b"\r")
+        self.wait(lambda: self.tmux("list-clients", "-F", "#{session_name}") == "api")
+        self.read()
+        os.write(self.fd, b"\x013")
+        self.wait(lambda: "Neovim" in self.tmux("list-windows", "-t", "api"))
+        self.wait(lambda: self.tmux("list-clients", "-F", "#{window_name}") == "Neovim")
+        os.write(self.fd, b"\x011")
+        self.wait(lambda: self.tmux("list-clients", "-F", "#{window_name}") == "Agents")
+        self.assertNotIn("slow diff opened", self.tmux("capture-pane", "-p", "-t", "api:Neovim"))
+        self.wait(lambda: "slow diff opened" in self.tmux("capture-pane", "-p", "-t", "api:Neovim"))
+        journal = Path(self.socket).parent / "events.jsonl"
+        self.wait(lambda: self.tmux("show-options", "-wqv", "-t", "api:Neovim", "@jmux_view") == "diff")
+        self.assertNotIn("deadline exceeded", self.read())
+        self.assertEqual(self.tmux("list-clients", "-F", "#{window_name}"), "Agents")
+        events = [json.loads(line) for line in journal.read_text().splitlines()]
+        slow = next(e for e in events if e.get("operation") == "--remote-expr")
+        self.assertGreater(slow["duration_ms"], 4000)
+        self.assertEqual(slow["level"], "WARN")
+        self.assertTrue(any(e["msg"] == "view.focus" and e["invocation"] == slow["invocation"] for e in events))
+        self.assertNotIn("slow diff opened", journal.read_text())
+
+    def test_preview_workspace(self):
+        (self.repo / "one.txt").write_text("untracked")
+        init = self.home / ".config/nvim/init.lua"
+        init.parent.mkdir(parents=True)
+        init.write_text("""
+vim.opt.shadafile = "NONE"
+local review
+package.loaded["codediff.ui.lifecycle"] = {
+    get_session = function(tab) if tab == review then return {} end end,
+}
+vim.api.nvim_create_user_command("CodeDiff", function()
+    vim.cmd("tabnew")
+    review = vim.api.nvim_get_current_tabpage()
+    vim.api.nvim_buf_set_lines(0, 0, -1, false, {"review tab"})
+end, {})
+""")
+        self.preview()
+        os.write(self.fd, b"\x14")
+        self.wait(lambda: "Task ID" in self.read())
+        os.write(self.fd, b"API-42 Cap retry delays\r")
+        self.wait(lambda: "Cap retry delays" in self.read())
+        os.write(self.fd, b"\x10")
+        self.wait(lambda: "Codex" in self.read())
+        os.write(self.fd, b"\r")
+        self.wait(lambda: self.tmux("list-clients", "-F", "#{session_name}") == "api")
+
+        pair = self.preview_panes()
+        self.assertEqual(set(pair), {"shell", "implement"})
+        self.wait_ready(pair["implement"])
+        self.assertEqual(self.tmux("show", "-t", "api:", "-v", "@jmux_implementer"), "codex")
+        self.assertIn("API-42", self.tmux("show", "-t", "api:", "-v", "@jmux_task"))
+        self.assertFalse((self.home / ".local/state/jmux/fleet.db").exists())
+
+        def layout():
+            return self.tmux("display", "-p", "-t", pair["implement"], "#{window_layout}")
+
+        self.tmux("resize-pane", "-t", pair["implement"], "-x", "81")
+        solo = layout()
+        os.write(self.fd, b"\x01r")
+        self.wait(lambda: "review-shell" in self.preview_panes())
+        review = self.preview_panes()
+        self.wait_ready(review["reviewer"])
+        self.assertEqual(set(review), {"implement", "reviewer", "shell", "review-shell"})
+        self.assertIn("Claude", self.tmux("display", "-p", "-t", review["reviewer"], "#{@jmux_label}"))
+        for role in ("implement", "reviewer", "shell", "review-shell"):
+            width = self.tmux("display", "-p", "-t", review[role], "#{pane_width}")
+            self.assertIn(int(width), (71, 72))
+        self.tmux("send-keys", "-t", review["review-shell"], "echo kept-output", "Enter")
+        self.wait(lambda: "kept-output" in self.tmux("capture-pane", "-p", "-t", review["review-shell"]))
+        self.tmux("resize-pane", "-t", pair["shell"], "-y", "12")
+        paired = layout()
+        os.write(self.fd, b"\x01r")
+        self.wait(lambda: self.preview_panes() == pair and layout() == solo)
+        os.write(self.fd, b"\x01r")
+        self.wait(lambda: self.preview_panes() == review and layout() == paired)
+        self.assertIn("kept-output", self.tmux("capture-pane", "-p", "-t", review["review-shell"]))
+        self.read()
+        os.write(self.fd, b"\x012")
+        self.wait(lambda: self.tmux("list-clients", "-F", "#{window_name}") == "Neovim")
+        editor = self.tmux("list-clients", "-F", "#{pane_id}")
+        self.tmux("send-keys", "-t", editor, "ieditor draft", "Escape")
+        self.wait(lambda: "editor draft" in self.tmux("capture-pane", "-p", "-t", editor))
+        os.write(self.fd, b"\x013")
+        self.wait(lambda: "review tab" in self.tmux("capture-pane", "-p", "-t", editor))
+        self.wait(lambda: self.tmux("show-options", "-wqv", "-t", editor, "@jmux_view") == "diff")
+        os.write(self.fd, b"\x012")
+        self.wait(lambda: "editor draft" in self.tmux("capture-pane", "-p", "-t", editor))
+        self.wait(lambda: self.tmux("show-options", "-wqv", "-t", editor, "@jmux_view") == "nvim")
+        os.write(self.fd, b"\x011")
+        self.wait(lambda: self.tmux("list-clients", "-F", "#{pane_id}") == pair["implement"])
+        self.assertEqual(layout(), solo)
+        os.write(self.fd, b"\x01r")
+        self.wait(lambda: self.tmux("list-clients", "-F", "#{pane_id}") == review["reviewer"])
+        self.assertEqual(self.preview_panes(), review)
+        self.read()
+        os.write(self.fd, b"\x01f")
+        self.wait(lambda: "workspace" in self.read())
+        os.write(self.fd, b"\x1b")
+        self.wait(lambda: "Shell  /  Tests" in self.read())
+        self.assertEqual(self.preview_panes(), review)
+
+    def test_preview_existing_reviewer(self):
+        self.preview()
+        os.write(self.fd, b"\r")
+        self.wait(lambda: self.tmux("list-clients", "-F", "#{session_name}") == "api")
+
+        solo = self.preview_panes()
+        main, shell = solo["implement"], solo["shell"]
+        reviewer = self.tmux("split-window", "-d", "-h", "-t", main, "-P", "-F", "#{pane_id}")
+        self.tmux("set-option", "-p", "-t", reviewer, "@jmux_role", "reviewer")
+        self.tmux("move-pane", "-d", "-f", "-v", "-l", "26%", "-s", shell, "-t", main)
+        os.write(self.fd, b"\x01r")
+        self.wait(lambda: self.preview_panes() == solo and self.tmux("display", "-p", "-t", shell, "#{pane_left}") != "0")
+        self.assertEqual(self.tmux("display", "-p", "-t", shell, "#{pane_width}"), "54")
+        os.write(self.fd, b"\x01r")
+        self.wait(lambda: "review-shell" in self.preview_panes())
+        self.assertEqual(self.preview_panes()["reviewer"], reviewer)
+        self.tmux("send-keys", "-t", reviewer, "exit", "Enter")
+        self.wait(lambda: "reviewer" not in self.preview_panes())
+        os.write(self.fd, b"\x011")
+        self.wait(lambda: self.preview_panes() == solo)
+        os.write(self.fd, b"\x01r")
+        self.wait(lambda: len(self.preview_panes()) == 4)
+        self.wait_ready(self.preview_panes()["reviewer"])
+
+    def test_overview_branch(self):
+        self.server()
+        self.attach()
+        self.cmd("git", "remote", "add", "origin", str(self.repo), cwd=self.repo)
+        self.tmux("bind-key", "o", "run-shell", "-b", "jmux overview")
+        os.write(self.fd, b"\x01o")
+        self.wait(lambda: "workspace" in self.read())
+        os.write(self.fd, b"/api\r")
+        self.wait(lambda: "Working tree clean" in self.read())
+        os.write(self.fd, b"\x0e")
+        self.wait(lambda: "New branch" in self.read())
+        os.write(self.fd, b"fix/retry\r")
+        self.wait(lambda: self.tmux("list-clients", "-F", "#{session_name}") == "api/fix-retry")
+        self.wait_ready("api/fix-retry:Agents")
+        self.assertEqual(self.tmux("list-panes", "-t", "desk:", "-F", "#{pane_id}"), "%0")
+        self.assertEqual(self.tmux("show", "-A", "-t", "desk:", "-v", "status-position"), "bottom")
+        self.assertIn("jmux picker", self.tmux("list-keys", "-T", "prefix", "f"))
 
     def test_actions(self):
         self.server()

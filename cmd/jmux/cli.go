@@ -5,10 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"time"
 
 	"github.com/jasoncarey/jmux/internal/attention"
 	"github.com/jasoncarey/jmux/internal/check"
 	"github.com/jasoncarey/jmux/internal/cleanup"
+	"github.com/jasoncarey/jmux/internal/diagnostic"
 	"github.com/jasoncarey/jmux/internal/inspect"
 	"github.com/jasoncarey/jmux/internal/prepare"
 	"github.com/jasoncarey/jmux/internal/provider"
@@ -23,6 +25,7 @@ import (
 const usage = `jmux · Git worktrees and coding agents in tmux
 
   jmux [picker]                     open workspace picker
+  jmux overview                     full-screen workspace preview inside tmux
   jmux list | status                list workspaces or print pending counts
   jmux next | ack                   visit next action or dismiss current item
   jmux new BRANCH                   create a workspace from this repo
@@ -46,6 +49,12 @@ func run(args []string) (int, error) {
 	case "help", "--help", "-h":
 		fmt.Println(usage)
 		return 0, nil
+	case "view":
+		return 0, workspace.SwitchView(args)
+	case "__processes":
+		return 0, workspace.Processes(args)
+	case "overview":
+		return 0, workspace.ShowOverview()
 	case "__supervise":
 		return check.Supervise(args), nil
 	case "review":
@@ -61,12 +70,15 @@ func run(args []string) (int, error) {
 		if id == "" {
 			return 0, nil
 		}
+		start := time.Now()
 		db, err := store.Open()
 		if err != nil {
+			diagnostic.Record("hook.store", start, err)
 			return 0, nil
 		}
 		defer cleanup.Close(db)
-		_ = provider.Hook(db, id, os.Stdin)
+		err = provider.Hook(db, id, os.Stdin)
+		diagnostic.Record("hook.handle", start, err)
 		return 0, nil
 	}
 	db, err := store.Open()
@@ -75,6 +87,7 @@ func run(args []string) (int, error) {
 	}
 	defer cleanup.Close(db)
 	if err := check.Recover(db); err != nil {
+		diagnostic.Record("check.recovery", time.Time{}, err)
 		fmt.Fprintln(os.Stderr, "jmux: pending check result:", err)
 	}
 	return dispatch(db, cmd, args)
@@ -97,7 +110,7 @@ func dispatch(db *store.DB, cmd string, args []string) (int, error) {
 		return 0, check.History(db, args)
 	case "run":
 		return 0, provider.Launch(db, args)
-	case "picker", "new":
+	case "picker", "new", "__overview":
 		client, err := tmux.ClientName()
 		if err != nil {
 			return 1, err
@@ -107,6 +120,9 @@ func dispatch(db *store.DB, cmd string, args []string) (int, error) {
 				return 2, errors.New("new expects a branch")
 			}
 			return 0, workspace.Open(origin, args[0], client)
+		}
+		if cmd == "__overview" {
+			return 0, workspace.Overview(db, client, origin)
 		}
 		if path, err := tmux.Output("display-message", "-p", "-c", client, "#{pane_current_path}"); err == nil && path != "" {
 			origin = path

@@ -1,7 +1,10 @@
-.PHONY: build test integration verify fmt-check lint
+.PHONY: build preview test integration verify fmt-check lint
 
 build:
 	go build -o bin/jmux ./cmd/jmux
+
+preview:
+	go build -o bin/jmux-preview ./cmd/jmux
 
 test:
 	go vet ./...

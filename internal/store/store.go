@@ -29,13 +29,20 @@ func NewID() string {
 	return hex.EncodeToString(b[:])
 }
 
-func Open() (*DB, error) {
+func StateDir() (string, error) {
 	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", err
+	}
+	state := cmp.Or(os.Getenv("XDG_STATE_HOME"), filepath.Join(home, ".local/state"))
+	return cmp.Or(os.Getenv("JMUX_STATE_DIR"), filepath.Join(state, "jmux")), nil
+}
+
+func Open() (*DB, error) {
+	root, err := StateDir()
 	if err != nil {
 		return nil, err
 	}
-	state := cmp.Or(os.Getenv("XDG_STATE_HOME"), filepath.Join(home, ".local/state"))
-	root := cmp.Or(os.Getenv("JMUX_STATE_DIR"), filepath.Join(state, "jmux"))
 	if err := os.MkdirAll(root, 0700); err != nil {
 		return nil, err
 	}

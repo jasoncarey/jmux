@@ -7,8 +7,10 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"time"
 
 	"github.com/jasoncarey/jmux/internal/cleanup"
+	"github.com/jasoncarey/jmux/internal/diagnostic"
 	"github.com/jasoncarey/jmux/internal/store"
 	"github.com/jasoncarey/jmux/internal/transcript"
 )
@@ -21,6 +23,7 @@ type event struct {
 	Tool       string          `json:"tool_use_id"`
 	Source     string          `json:"source"`
 	Reason     string          `json:"reason"`
+	Message    json.RawMessage `json:"last_assistant_message"`
 	Transcript json.RawMessage `json:"transcript_path"`
 }
 
@@ -109,6 +112,12 @@ func Hook(db *store.DB, id string, in io.Reader) error {
 		return err
 	}
 
+	diagnostic.Record("hook.accepted", time.Time{}, nil, "event", e.Name)
+	if os.Getenv("JMUX_PREVIEW_BIN") != "" {
+		if err := reviewReply(id, e); err != nil {
+			return err
+		}
+	}
 	var path string
 	if archive.Task == "" || !e.capturesTranscript() || json.Unmarshal(e.Transcript, &path) != nil {
 		return nil

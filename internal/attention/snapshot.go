@@ -12,19 +12,27 @@ import (
 )
 
 func Read(db *store.DB) (Snapshot, error) {
+	return snapshot(db, true)
+}
+
+func Peek(db *store.DB) (Snapshot, error) {
+	return snapshot(db, false)
+}
+
+func snapshot(db *store.DB, update bool) (Snapshot, error) {
 	s := Snapshot{Panes: map[string]Pane{}}
-	data, err := tmux.Output("list-panes", "-a", "-F", "#{pid}\t#{pane_id}\t#{pane_dead}\t#{session_attached}\t#{window_active}\t#{pane_active}\t#{session_name}\t#{session_path}")
+	data, err := tmux.Output("list-panes", "-a", "-F", "#{pid}\t#{pane_id}\t#{pane_dead}\t#{session_attached}\t#{window_active}\t#{pane_active}\t#{session_name}\t#{?@jmux_findings,1,0}\t#{session_path}")
 	if err != nil {
 		return s, err
 	}
 	server := ""
 	for line := range strings.SplitSeq(data, "\n") {
-		f := strings.SplitN(line, "\t", 8)
-		if len(f) != 8 || f[2] != "0" {
+		f := strings.SplitN(line, "\t", 9)
+		if len(f) != 9 || f[2] != "0" {
 			continue
 		}
 		server = f[0]
-		s.Panes[f[1]] = Pane{f[6], f[7], f[3] != "0" && f[4] == "1" && f[5] == "1"}
+		s.Panes[f[1]] = Pane{Name: f[6], Path: f[8], focused: f[3] != "0" && f[4] == "1" && f[5] == "1", HasReview: f[7] == "1"}
 	}
 	runs, err := serverRuns(db, server)
 	if err != nil {
@@ -33,6 +41,9 @@ func Read(db *store.DB) (Snapshot, error) {
 	for _, r := range runs {
 		p, ok := s.Panes[r.Pane]
 		if r.Command == "" && (!ok || syscall.Kill(r.pid, 0) == syscall.ESRCH) {
+			if !update {
+				continue
+			}
 			if _, err = db.Exec("DELETE FROM runs WHERE id=? AND changed=?", r.ID, r.Changed); err != nil {
 				return s, err
 			}
@@ -41,19 +52,19 @@ func Read(db *store.DB) (Snapshot, error) {
 		if !ok {
 			continue
 		}
-		if r.State == "running" {
+		if update && r.State == "running" {
 			r.State, err = check.RefreshRunning(db, r.ID, r.pid)
 			if err != nil {
 				return s, err
 			}
 		}
-		if r.State == "reply" && p.focused {
+		if update && r.State == "reply" && p.focused {
 			if err = mark(db, r, true); err != nil {
 				return s, err
 			}
 			r.State = "idle"
 		}
-		if r.State == "permission" && store.Now()-r.Changed < 1 {
+		if update && r.State == "permission" && store.Now()-r.Changed < 1 {
 			r.State = "working"
 		}
 		s.Runs = append(s.Runs, r)

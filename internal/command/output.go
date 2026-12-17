@@ -17,12 +17,15 @@ func Output(name string, args ...string) (string, error) {
 }
 
 func OutputContext(ctx context.Context, name string, args ...string) (string, error) {
+	done := trace(ctx, name, args)
 	cmd := exec.CommandContext(ctx, name, args...)
 	cmd.WaitDelay = 500 * time.Millisecond
 	data, err := cmd.Output()
 	if ctx.Err() != nil {
+		done(ctx.Err())
 		return "", ctx.Err()
 	}
+	done(err)
 	if exit, ok := err.(*exec.ExitError); ok {
 		return "", fmt.Errorf("%s: %s", name, strings.TrimSpace(string(exit.Stderr)))
 	}
@@ -34,5 +37,8 @@ func Interactive(name string, args ...string) error {
 	cmd.Stdin = os.Stdin
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
-	return cmd.Run()
+	done := trace(context.Background(), name, args)
+	err := cmd.Run()
+	done(err)
+	return err
 }

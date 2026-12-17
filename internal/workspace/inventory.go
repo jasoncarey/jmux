@@ -14,6 +14,7 @@ import (
 type item struct {
 	name, session, path, root, branch string
 	runs                              []attention.Run
+	pin                               int
 }
 
 func (i item) pending() bool {
@@ -52,14 +53,17 @@ func canonical(path string) string {
 	return path
 }
 
+func pinsLocation(home string) string {
+	config := cmp.Or(os.Getenv("XDG_CONFIG_HOME"), filepath.Join(home, ".config"))
+	return cmp.Or(os.Getenv("JMUX_PINS"), filepath.Join(config, "jmux/pins"))
+}
+
 func pinnedPaths() ([]string, error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return nil, err
 	}
-	config := cmp.Or(os.Getenv("XDG_CONFIG_HOME"), filepath.Join(home, ".config"))
-	pins := cmp.Or(os.Getenv("JMUX_PINS"), filepath.Join(config, "jmux/pins"))
-	data, err := os.ReadFile(pins)
+	data, err := os.ReadFile(pinsLocation(home))
 	if err != nil && !os.IsNotExist(err) {
 		return nil, err
 	}
@@ -82,6 +86,7 @@ func inventory(s attention.Snapshot, origin string) ([]item, error) {
 	if err != nil {
 		return nil, err
 	}
+	pins := paths
 	sessions := map[string]string{}
 	for _, p := range s.Panes {
 		sessions[p.Name] = canonical(p.Path)
@@ -91,6 +96,7 @@ func inventory(s attention.Snapshot, origin string) ([]item, error) {
 	}
 	paths = append(paths, canonical(origin))
 	trees := worktrees(paths)
+	markPins(trees, pins)
 	runs := map[string][]attention.Run{}
 	for _, r := range s.Runs {
 		name := s.Panes[r.Pane].Name
@@ -165,4 +171,22 @@ func treeName(root, path string) string {
 		name += "/" + filepath.Base(path)
 	}
 	return name
+}
+
+// A bare repo has no checkout of its own. Use its first available worktree.
+func markPins(trees map[string]item, pins []string) {
+	for i, path := range pins {
+		t, ok := trees[path]
+		if !ok {
+			for _, candidate := range trees {
+				if candidate.root == path && (t.path == "" || candidate.path < t.path) {
+					t = candidate
+				}
+			}
+		}
+		if t.path != "" && t.pin == 0 {
+			t.pin = i + 1
+			trees[t.path] = t
+		}
+	}
 }

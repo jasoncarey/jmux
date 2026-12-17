@@ -1,0 +1,19 @@
+#!/bin/sh
+set -eu
+if [ -n "${TMUX:-}" ]; then
+    echo 'Open a fresh terminal outside tmux for the isolated jmux preview.' >&2
+    exit 1
+fi
+base=$(CDPATH='' cd "$(dirname "$0")" && pwd)
+export JMUX_PREVIEW_BIN="${base%/*}/bin/jmux-preview"
+if [ ! -x "$JMUX_PREVIEW_BIN" ]; then
+    echo 'Run make preview in the jmux checkout first.' >&2
+    exit 1
+fi
+unset JMUX_WORKTREE JMUX_CLIENT JMUX_RUN FLEET_RUN
+export JMUX_STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/jmux-preview"
+mkdir -p -m 700 "$JMUX_STATE_DIR"
+exec tmux -S "$JMUX_STATE_DIR/preview.sock" -f "$base/preview.conf" \
+    new-session -A -s home -c "$HOME" \; \
+    source-file "$base/preview.conf" \; \
+    display-popup -B -EE -w 100% -h 100% -d "$PWD" -e "JMUX_CLIENT=#{client_name}" "$JMUX_PREVIEW_BIN" __overview
