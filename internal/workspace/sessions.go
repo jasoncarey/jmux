@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
@@ -24,7 +25,7 @@ func PickSession() error {
 		return err
 	}
 	data, err := tmux.Output("display-message", "-p", "-c", client, "#{client_last_session}", ";",
-		"list-sessions", "-F", "#{session_id}\t#{session_name}\t#{session_path}")
+		"list-sessions", "-F", "#{session_id}\t#{session_last_attached}\t#{session_name}\t#{session_path}")
 	if err != nil {
 		return err
 	}
@@ -42,14 +43,16 @@ func PickSession() error {
 
 func (m *sessionPicker) loadSessions(data, last string) {
 	var paths []string
+	attached := map[string]int64{}
 	for line := range strings.SplitSeq(data, "\n") {
-		fields := strings.SplitN(line, "\t", 3)
-		if len(fields) != 3 {
+		fields := strings.SplitN(line, "\t", 4)
+		if len(fields) != 4 {
 			continue
 		}
-		path := canonical(fields[2])
+		attached[fields[0]], _ = strconv.ParseInt(fields[1], 10, 64)
+		path := canonical(fields[3])
 		paths = append(paths, path)
-		m.all = append(m.all, item{session: fields[0], name: fields[1], path: path})
+		m.all = append(m.all, item{session: fields[0], name: fields[2], path: path})
 	}
 	trees := worktrees(paths)
 	for i, row := range m.all {
@@ -64,7 +67,9 @@ func (m *sessionPicker) loadSessions(data, last string) {
 		}
 		return 1
 	}
-	slices.SortStableFunc(m.all, func(a, b item) int { return cmp.Compare(rank(a), rank(b)) })
+	slices.SortStableFunc(m.all, func(a, b item) int {
+		return cmp.Or(cmp.Compare(rank(a), rank(b)), cmp.Compare(attached[b.session], attached[a.session]))
+	})
 	m.filter()
 }
 

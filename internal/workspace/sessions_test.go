@@ -8,6 +8,17 @@ import (
 	"github.com/charmbracelet/x/ansi"
 )
 
+func TestRecentSessions(t *testing.T) {
+	m := &sessionPicker{from: "$1"}
+	dir := t.TempDir()
+	m.loadSessions("$1\t101\there\t"+dir+"\n$2\t2\told\t"+dir+"\n$3\t100\trecent\t"+dir+"\n$4\t100\tlast\t"+dir, "last")
+	for i, name := range []string{"last", "recent", "old", "here"} {
+		if m.filtered[i].name != name {
+			t.Fatal(m.filtered)
+		}
+	}
+}
+
 func TestSessionPicker(t *testing.T) {
 	m := &sessionPicker{from: "$1"}
 	m.Update(tea.WindowSizeMsg{Width: 64, Height: 6})

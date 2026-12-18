@@ -901,6 +901,10 @@ esac
         self.assertEqual(self.tmux("list-windows", "-F", "#{window_index} #{window_name} #{window_panes}"),
                          "1 Editor 1\n2 Codex 2")
         self.wait_ready("api/feat-classic:2")
+        os.write(self.fd, b"\x01\t")
+        self.wait(lambda: self.tmux("list-clients", "-F", "#{window_name}") == "Codex")
+        os.write(self.fd, b"\x01\t")
+        self.wait(lambda: self.tmux("list-clients", "-F", "#{window_name}") == "Editor")
         os.write(self.fd, b"\x012")
         self.wait(lambda: self.tmux("list-clients", "-F", "#{window_name}") == "Codex")
         agent, shell = self.tmux("list-panes", "-F", "#{pane_left} #{pane_top} #{pane_width}").splitlines()
