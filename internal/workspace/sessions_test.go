@@ -17,6 +17,13 @@ func TestRecentSessions(t *testing.T) {
 			t.Fatal(m.filtered)
 		}
 	}
+	m.height = 10
+	m.Update(tea.MouseClickMsg{Button: tea.MouseLeft, X: 20, Y: 9})
+	m.Update(tea.MouseWheelMsg{Button: tea.MouseWheelDown})
+	m.Update(tea.KeyPressMsg{Code: 'y', Text: "y"})
+	if m.selected == nil || m.selected.name != "last" {
+		t.Fatal(m.selected)
+	}
 }
 
 func TestSessionPicker(t *testing.T) {

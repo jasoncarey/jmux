@@ -886,6 +886,27 @@ esac
         self.assertEqual(active(), "%0")
         self.assertEqual(self.tmux("list-panes", "-a", "-F", "#{@jmux_sidebar}"), "")
 
+    def test_controller_close_session(self):
+        self.preview("controller")
+        self.tmux("new-session", "-ds", "feature", "-c", str(self.repo))
+        self.tmux("new-session", "-ds", "feature-2", "-c", str(self.repo))
+        dirty = self.repo / "uncommitted"
+        dirty.write_text("keep")
+        self.popup_text("Ctrl-x Close", b"\x01m")
+        self.popup_text("Close feature-2?", b"feature-2\x18")
+        self.popup_text("Ctrl-x Close", b"n")
+        self.assertIn("feature-2", self.tmux("list-sessions"))
+        self.popup_text("Close feature-2?", b"\x18")
+        os.write(self.fd, b"y")
+        self.wait(lambda: "feature-2" not in self.tmux("list-sessions"))
+        self.assertEqual(self.tmux("list-clients", "-F", "#{session_name}"), "home")
+        self.popup_text("Sessions", b"\x01m")
+        self.popup_text("Close home?", b"home\x18")
+        os.write(self.fd, b"y")
+        self.wait(lambda: self.tmux("list-sessions", "-F", "#{session_name}") == "feature")
+        self.assertEqual(self.tmux("list-clients", "-F", "#{session_name}"), "feature")
+        self.assertEqual(dirty.read_text(), "keep")
+
     def test_controller_classic(self):
         self.cmd("git", "-C", str(self.repo), "remote", "add", "origin", str(self.repo))
         editor = self.home / "bin/nvim"
