@@ -88,7 +88,7 @@ func (m *sideModel) row(i int) string {
 				pad = 4
 			}
 			mark = arrow + " " + mark
-			if n.current && (n.windowPane == "" || n.windowPane == m.data.active) {
+			if n.current && (n.color == muted || n.windowPane == m.data.active && n.windowPane != "") {
 				color = cyan
 			}
 		}
@@ -115,8 +115,8 @@ func (m *sideModel) row(i int) string {
 		bw = 0
 	}
 	accent := muted
-	if n.pending() || n.pane != "" && (n.mark == "✳" || n.mark == "◌") || n.job.Worker != "" {
-		accent = color
+	if n.sessionRow() || n.pane != "" && (n.mark == "✳" || n.mark == "◌" || n.mark == "×") || n.job.Worker != "" {
+		accent = n.color
 	}
 	margin := paint(inset, ink, sidebar, "")
 	return margin + paint(1, bg, sidebar, left) + paint(pw, color, bg, prefix) + paint(w-pw-bw-3, fg, bg, label) + paint(bw, accent, bg, badge) + paint(1, ink, bg, "") + paint(1, bg, sidebar, right) + margin

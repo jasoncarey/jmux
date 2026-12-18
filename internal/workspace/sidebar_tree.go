@@ -179,18 +179,36 @@ func (n sideNode) appendWindows(nodes []sideNode, ids []string, panes map[string
 	return nodes
 }
 
+func agentLabel(state string) string {
+	switch state {
+	case "permission":
+		return "approval"
+	case "reply":
+		return "unread"
+	}
+	return state
+}
+
 func sessionBadge(i item, branch string) (string, shade, string) {
 	for _, r := range i.runs {
 		if r.Command == "" && (r.Pending() || r.State == "working") {
 			mark, color := stateDot(r.State)
-			if r.State == "working" && branch != "" && !i.pending() {
-				return mark, color, branch
+			switch r.State {
+			case "working":
+				mark = "◌"
+			case "reply":
+				mark = "◆"
 			}
-			return mark, color, r.State
+			return mark, color, agentLabel(r.State)
 		}
 	}
-	if i.pending() {
-		return "●", gold, "checks"
+	for _, r := range i.runs {
+		if r.Command != "" && r.Pending() {
+			return "×", red, "check fail"
+		}
+		if r.State == "running" {
+			return "◌", cyan, "checking"
+		}
 	}
 	return "●", muted, branch
 }
@@ -226,7 +244,7 @@ func (n sideNode) appendPane(nodes []sideNode, id string, p attention.Pane) []si
 	agent, checkState := n.paneRuns(id)
 	if agent.Provider != "" {
 		child.mark, child.color = "✳", stateColor(agent.State)
-		child.label, child.detail = providerName(agent.Provider), agent.State
+		child.label, child.detail = providerName(agent.Provider), agentLabel(agent.State)
 		if agent.State == "idle" || agent.State == "unconfirmed" {
 			child.color = map[string]shade{"claude": gold, "codex": cyan}[agent.Provider]
 		}

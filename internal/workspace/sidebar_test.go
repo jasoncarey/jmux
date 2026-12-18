@@ -43,7 +43,7 @@ func TestSidebarTree(t *testing.T) {
 	if !slices.Equal(labels, []string{"api", "studio", "Claude", "bash", "API-42"}) {
 		t.Fatal(labels)
 	}
-	if m.current().detail != "permission" {
+	if m.current().detail != "approval" {
 		t.Fatal(m.current())
 	}
 	m.foldNode(true)
@@ -365,6 +365,25 @@ func TestTaskReviewOptIn(t *testing.T) {
 	}
 }
 
+func TestSidebarStatus(t *testing.T) {
+	for _, test := range []struct {
+		state, command, label, mark string
+		color                       shade
+	}{
+		{"working", "", "working", "◌", cyan},
+		{"permission", "", "approval", "!", gold},
+		{"reply", "", "unread", "◆", purple},
+		{"failed", "make test", "check fail", "×", red},
+		{"running", "make test", "checking", "◌", cyan},
+	} {
+		i := item{runs: []attention.Run{{State: test.state, Command: test.command}}}
+		mark, color, label := sessionBadge(i, "main")
+		if mark != test.mark || color != test.color || label != test.label {
+			t.Fatal(test, mark, color, label)
+		}
+	}
+}
+
 func TestSidebarCheckDoesNotReplaceAgent(t *testing.T) {
 	s := attention.Snapshot{
 		Panes: map[string]attention.Pane{"%1": {Name: "fix", Session: "$1", Command: "node"}},
@@ -382,7 +401,7 @@ func TestSidebarCheckDoesNotReplaceAgent(t *testing.T) {
 	if !slices.Equal(rows, []string{"fix working", "Claude working", "Check failed"}) {
 		t.Fatal(rows)
 	}
-	if !strings.Contains(m.heading(), "1 agent") || m.data.nodes[1].mark != "●" {
+	if !strings.Contains(m.heading(), "1 agent") || m.data.nodes[1].mark != "◌" {
 		t.Fatal(m.heading(), m.data.nodes)
 	}
 	s.Runs[0].State, s.Runs[1].State = "exit 0", "idle"
