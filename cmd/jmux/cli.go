@@ -56,6 +56,8 @@ func run(args []string) (int, error) {
 		return 0, workspace.Processes(args)
 	case "sidebar":
 		return 0, workspace.ShowSidebar(args)
+	case "__sessions":
+		return 0, workspace.PickSession()
 	case "overview":
 		return 0, workspace.ShowOverview()
 	case "__supervise":
@@ -115,6 +117,8 @@ func dispatch(db *store.DB, cmd string, args []string) (int, error) {
 		return 0, provider.Launch(db, args)
 	case "__sidebar":
 		return 0, workspace.Sidebar(db, origin, len(args) == 1 && args[0] == "--new")
+	case "__controller":
+		return 0, workspace.Controller(db, origin, args)
 	case "__sidebar_popup":
 		return 0, workspace.SidebarPopup(db, origin, args)
 	case "picker", "new", "__overview":

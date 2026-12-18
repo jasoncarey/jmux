@@ -81,6 +81,36 @@ func bringSidebar(pane, window, target, width string) error {
 	return tmux.Run("move-pane", "-dbfh", "-s", pane, "-t", target, "-l", width)
 }
 
+func isController(side string) bool { return strings.HasPrefix(side, "client:") }
+
+var errClientGone = errors.New("workspace client disconnected")
+
+func focusWorkspace() error {
+	if id := os.Getenv("JMUX_WORK_WINDOW"); id != "" {
+		_, err := command.Output("aerospace", "focus", "--window-id", id)
+		return err
+	}
+	return nil
+}
+
+func sidebarTarget(side string) (client, pane string, err error) {
+	if isController(side) {
+		clients, err := tmux.Output("list-clients", "-F", "client:#{client_pid}\t#{client_name}\t#{pane_id}")
+		if err != nil {
+			return "", "", err
+		}
+		for line := range strings.SplitSeq(clients, "\n") {
+			fields := strings.Split(line, "\t")
+			if len(fields) == 3 && fields[0] == side && fields[2] != "" {
+				return fields[1], fields[2], nil
+			}
+		}
+		return "", "", errClientGone
+	}
+	client, err = sidebarClient(side)
+	return client, side, err
+}
+
 func sidebarClient(pane string) (string, error) {
 	window, err := tmux.Output("display-message", "-pt", pane, "#{window_id}")
 	if err != nil {
@@ -99,6 +129,12 @@ func sidebarClient(pane string) (string, error) {
 }
 
 func visitPane(client, side, target string) error {
+	if isController(side) {
+		if err := tmux.Run("switch-client", "-c", client, "-t", target, ";", "select-pane", "-t", target); err != nil {
+			return err
+		}
+		return focusWorkspace()
+	}
 	info, err := tmux.Output("display-message", "-p", "-t", side, "#{window_id} #{pane_width}")
 	if err != nil {
 		return err

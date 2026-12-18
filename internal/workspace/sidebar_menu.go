@@ -2,6 +2,7 @@ package workspace
 
 import (
 	"cmp"
+	"fmt"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -10,6 +11,14 @@ import (
 )
 
 func (p preset) appNames() string {
+	var names []string
+	for _, w := range p.Windows {
+		names = append(names, w.appNames())
+	}
+	return strings.Join(names, " / ")
+}
+
+func (p presetWindow) appNames() string {
 	names := make([]string, len(p.Apps))
 	for i, app := range p.Apps {
 		switch app {
@@ -35,6 +44,16 @@ func (m *sideModel) inMenu() bool {
 	return m.mode == "pins" || m.mode == "worktrees" || m.mode == "presets"
 }
 
+func (m *sideModel) agentToggle() string {
+	if m.mode == "presets" {
+		switch m.menu.current().key {
+		case "preset:Classic", "preset:Agent":
+			return "a  Use " + providerName(otherAgent(m.agent))
+		}
+	}
+	return ""
+}
+
 func (s *sessionMenu) current() sideNode {
 	if len(s.rows) == 0 {
 		return sideNode{}
@@ -53,10 +72,13 @@ func (m *sideModel) menuPage(page, key string) {
 	case "worktrees":
 		s.rows = m.data.treeOptions(s.repo)
 	case "presets":
-		labels := map[string]string{"even-horizontal": "side by side", "even-vertical": "stacked", "main-vertical": "main + side"}
+		labels := map[string]string{"even-horizontal": "side by side", "even-vertical": "stacked", "main-vertical": "main + side", "pair-bottom": "pair + bottom", "wide-left": "wide left"}
 		for i, p := range m.presets {
-			layout := cmp.Or(labels[p.Layout], p.Layout)
-			if len(p.Apps) == 1 {
+			first := p.Windows[0]
+			layout := cmp.Or(labels[first.Layout], first.Layout)
+			if len(p.Windows) > 1 {
+				layout = fmt.Sprintf("%d windows", len(p.Windows))
+			} else if len(first.Apps) == 1 {
 				layout = "single pane"
 			}
 			s.rows = append(s.rows, sideNode{key: "preset:" + p.Name, label: p.Name, detail: layout, path: p.appNames(), mark: "▥", color: blue})
@@ -99,7 +121,7 @@ func (d sideData) treeOptions(repo item) []sideNode {
 	}
 	live := map[string]bool{}
 	for _, n := range d.nodes {
-		if n.root != repo.root || n.folder() || n.leaf() {
+		if n.root != repo.root || !n.sessionRow() {
 			continue
 		}
 		live[n.path] = true
@@ -146,6 +168,11 @@ func (m *sideModel) menuKey(key string) tea.Cmd {
 		s.index = max(0, s.index-1)
 	case "ctrl+g":
 		return m.refresh(true)
+	case "a":
+		if m.agentToggle() != "" {
+			m.toggleAgent()
+			m.menuPage("presets", n.key)
+		}
 	case "d":
 		if m.mode == "worktrees" && n.removableWorktree() {
 			m.target, m.mode = n, "remove"

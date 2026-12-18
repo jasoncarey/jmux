@@ -16,6 +16,7 @@ import (
 
 type sideNode struct {
 	item
+	windowPane                                        string
 	key, parent, sessionID, pane, label, detail, mark string
 	color                                             shade
 	note                                              task.Summary
@@ -23,10 +24,12 @@ type sideNode struct {
 	current                                           bool
 }
 
-func (n sideNode) folder() bool { return n.parent == "" }
-func (n sideNode) leaf() bool   { return n.pane != "" || n.note.ID != "" }
+func (n sideNode) folder() bool     { return n.parent == "" }
+func (n sideNode) leaf() bool       { return n.pane != "" || n.note.ID != "" }
+func (n sideNode) sessionRow() bool { return !n.folder() && !n.leaf() && n.windowPane == "" }
 
 type sideData struct {
+	active     string
 	trees      map[string]item
 	sessions   map[string]string
 	discovered time.Time
@@ -70,7 +73,16 @@ func loadSide(db *store.DB, origin, side string, old sideData) sideData {
 		}
 	}
 	d.nodes = sideTree(items, s, notes, side)
+	if isController(side) {
+		_, d.active, err = sidebarTarget(side)
+		if err != nil {
+			return sideData{err: err}
+		}
+	}
 	for i, n := range d.nodes {
+		if d.active != "" && n.sessionRow() {
+			d.nodes[i].current = n.sessionID == s.Panes[d.active].Session
+		}
 		if job, ok := jobs[n.path][n.note.ID]; ok {
 			d.nodes[i].setProgress(job)
 		}
@@ -119,9 +131,7 @@ func sideTree(items []item, s attention.Snapshot, notes map[string][]task.Summar
 		mark, color, detail := sessionBadge(i, detail)
 		n := sideNode{item: i, key: key, parent: folder, label: label, detail: detail, sessionID: sessionID, mark: mark, color: color, current: i.session == s.Panes[side].Name && sessionID != ""}
 		nodes = append(nodes, n)
-		for _, id := range ids {
-			nodes = n.appendPane(nodes, id, s.Panes[id])
-		}
+		nodes = n.appendWindows(nodes, ids, s.Panes, isController(side))
 		for _, note := range notes[i.path] {
 			child := n
 			child.key, child.parent, child.note = key+"\t"+note.ID, key, note
@@ -129,6 +139,42 @@ func sideTree(items []item, s attention.Snapshot, notes map[string][]task.Summar
 			child.label, child.detail = note.ID, note.Title
 			nodes = append(nodes, child)
 		}
+	}
+	return nodes
+}
+
+func (n sideNode) appendWindows(nodes []sideNode, ids []string, panes map[string]attention.Pane, group bool) []sideNode {
+	for len(ids) > 0 {
+		p := panes[ids[0]]
+		end := 1
+		for end < len(ids) && panes[ids[end]].WindowIndex == p.WindowIndex {
+			end++
+		}
+		parent := n
+		if group && end > 1 {
+			parent.key = fmt.Sprintf("window:%s:%d", n.sessionID, p.WindowIndex)
+			parent.parent, parent.windowPane = n.key, ids[0]
+			parent.label, parent.detail = cmp.Or(p.WindowName, "Window"), fmt.Sprint(p.WindowIndex)
+			parent.mark, parent.color, parent.current = "▥", blue, false
+			for _, id := range ids[:end] {
+				if panes[id].Active {
+					parent.windowPane, parent.current = id, true
+				}
+			}
+			nodes = append(nodes, parent)
+		}
+		for _, id := range ids[:end] {
+			first := len(nodes)
+			pane := panes[id]
+			if group {
+				pane.WindowName = ""
+			}
+			nodes = parent.appendPane(nodes, id, pane)
+			if group && end == 1 && p.WindowName != "" && nodes[first].mark != "✳" {
+				nodes[first].label, nodes[first].detail = p.WindowName, p.Command
+			}
+		}
+		ids = ids[end:]
 	}
 	return nodes
 }
@@ -167,6 +213,7 @@ func (n sideNode) paneRuns(id string) (agent attention.Run, checkState string) {
 
 func (n sideNode) appendPane(nodes []sideNode, id string, p attention.Pane) []sideNode {
 	child := n
+	child.windowPane = ""
 	child.key, child.parent, child.pane = "pane:"+id, n.key, id
 	child.mark, child.color = "›", muted
 	child.label, child.detail = cmp.Or(p.Command, "shell"), fmt.Sprintf("%d.%d", p.WindowIndex, p.Index)
@@ -237,7 +284,7 @@ func (m *sideModel) filter(key string) {
 		}
 	}
 	for idx, n := range m.rows {
-		if key == n.key || key == "" && n.current && !n.leaf() {
+		if key == n.key || key == "" && n.current && n.sessionRow() {
 			m.index = idx
 			break
 		}

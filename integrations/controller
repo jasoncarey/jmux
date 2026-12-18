@@ -1,0 +1,86 @@
+#!/bin/sh
+set -eu
+base=$(CDPATH='' cd "$(dirname "$0")" && pwd)
+export JMUX_INTEGRATIONS="$base"
+export JMUX_SIDEBAR_BIN="${base%/*}/bin/controller/jmux"
+export JMUX_STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/jmux-controller"
+export PATH="$(dirname "$JMUX_SIDEBAR_BIN"):$PATH"
+socket="$JMUX_STATE_DIR/controller.sock"
+
+if [ ! -x "$JMUX_SIDEBAR_BIN" ]; then
+    echo 'Run make controller in the jmux checkout first.' >&2
+    exit 1
+fi
+
+# The workspace and controller are separate terminals. Only the workspace attaches.
+case "${1:-}" in
+    --sidebar|--focus)
+        client=${2:-$(tmux -S "$socket" list-clients -F '#{client_pid}')}
+        case "$client" in
+            ''|*[!0-9]*) echo "Specify one workspace client PID." >&2; exit 1 ;;
+        esac
+        ;;
+    '')
+        if [ -n "${TMUX:-}" ]; then
+            echo 'Start the controller experiment outside tmux.' >&2
+            exit 1
+        fi
+        unset JMUX_WORKTREE JMUX_CLIENT JMUX_RUN FLEET_RUN JMUX_PREVIEW_BIN
+        export JMUX_TERMINAL="${TERM_PROGRAM:-}"
+        mkdir -p -m 700 "$JMUX_STATE_DIR"
+        exec tmux -S "$socket" -f "$base/controller.conf" \
+            new-session -A -s home -c "$PWD" \; \
+            source-file "$base/controller.conf" \; \
+            run-shell -b 'if [ "$JMUX_TERMINAL" = ghostty ]; then "$JMUX_INTEGRATIONS/controller" --focus "#{client_pid}" startup; fi'
+        ;;
+    *) echo 'usage: controller [--sidebar|--focus [client-pid]]' >&2; exit 1 ;;
+esac
+
+if [ "$1" = --sidebar ]; then
+    unset TMUX_PANE JMUX_WORKTREE JMUX_CLIENT JMUX_RUN FLEET_RUN JMUX_PREVIEW_BIN
+    server=$(tmux -S "$socket" display-message -p '#{pid}')
+    export TMUX="$socket,$server,0"
+    export JMUX_WORK_WINDOW="${3:-}"
+    exec "$JMUX_SIDEBAR_BIN" __controller "$client"
+fi
+
+title="jmux controller $client"
+controller_window() {
+    aerospace list-windows --monitor all --app-bundle-id com.mitchellh.ghostty \
+        --format '%{window-id} %{window-title}' | awk -v title="$title" '$0 == $1 " " title { print $1; exit }'
+}
+window=$(controller_window)
+if [ -n "$window" ]; then
+    exec aerospace focus --window-id "$window"
+fi
+work=$(aerospace list-windows --focused --format '%{window-id} %{app-bundle-id}' |
+    awk '$2 == "com.mitchellh.ghostty" {print $1}')
+if [ -z "$work" ]; then
+    echo 'Run from a focused Ghostty workspace or run integrations/controller --sidebar in another terminal.' >&2
+    exit 1
+fi
+unset TMUX TMUX_PANE
+open -na Ghostty --env "HOME=$HOME" --env "PATH=$PATH" \
+    --env "XDG_STATE_HOME=${XDG_STATE_HOME:-$HOME/.local/state}" \
+    --env "JMUX_PINS=${JMUX_PINS:-}" --env "JMUX_PROVIDER=${JMUX_PROVIDER:-claude}" \
+    --args --title="$title" --window-save-state=never \
+    --window-width=36 --window-height=48 --quit-after-last-window-closed=true \
+    -e "$base/controller" --sidebar "$client" "$work"
+for _ in $(seq 1 50); do
+    sleep 0.1
+    window=$(controller_window)
+    if [ -n "$window" ]; then
+        # Do not rearrange workspaces containing unrelated windows.
+        ids=$(aerospace list-windows --workspace focused --format '%{window-id}')
+        if [ "$(printf '%s\n' "$ids" | sort)" = "$(printf '%s\n' "$work" "$window" | sort)" ]; then
+            aerospace move --window-id "$window" --boundaries workspace left || :
+            aerospace resize --window-id "$window" width "${JMUX_CONTROLLER_WIDTH:-332}"
+        fi
+        if [ "${3:-}" = startup ] && [ "$(aerospace list-windows --focused --format '%{window-id}')" = "$window" ]; then
+            aerospace focus --window-id "$work"
+        fi
+        exit 0
+    fi
+done
+echo 'Ghostty did not register the controller window with AeroSpace.' >&2
+exit 1

@@ -16,34 +16,69 @@ import (
 )
 
 type preset struct {
+	Name    string
+	Windows []presetWindow
+}
+
+type presetWindow struct {
 	Name, Layout string
 	Apps         []string
 }
 
-var layouts = []string{"tiled", "even-horizontal", "even-vertical", "main-vertical", "windows"}
+var layouts = []string{"tiled", "even-horizontal", "even-vertical", "main-vertical", "pair-bottom", "wide-left"}
 var apps = []string{"shell", "nvim", "claude", "codex"}
 
 func (p preset) validate() error {
-	if p.Name == "" || clean(p.Name) != p.Name || len(p.Name) > 48 || !slices.Contains(layouts, p.Layout) || len(p.Apps) < 1 || len(p.Apps) > 6 {
-		return errors.New("use a short name and 1 to 6 panes")
+	if p.Name == "" || clean(p.Name) != p.Name || len(p.Name) > 48 || len(p.Windows) < 1 || len(p.Windows) > 6 {
+		return errors.New("use a short name and 1 to 6 windows")
 	}
-	for _, app := range p.Apps {
-		if !slices.Contains(apps, app) {
-			return errors.New("unknown pane type")
+	for _, w := range p.Windows {
+		if clean(w.Name) != w.Name || !slices.Contains(layouts, w.Layout) || len(w.Apps) < 1 || len(w.Apps) > 6 {
+			return errors.New("choose a valid layout and 1 to 6 panes per window")
+		}
+		if w.Layout == "pair-bottom" && len(w.Apps) != 3 {
+			return errors.New("pair-bottom needs two panes above a third pane")
+		}
+		if w.Layout == "wide-left" && len(w.Apps) != 2 {
+			return errors.New("wide-left needs two panes")
+		}
+		for _, app := range w.Apps {
+			if !slices.Contains(apps, app) {
+				return errors.New("unknown pane type")
+			}
 		}
 	}
 	return nil
 }
 
-const builtins = 5
+func simplePreset(name, layout string, apps ...string) preset {
+	p := preset{Name: name}
+	if layout == "windows" {
+		for _, app := range apps {
+			p.Windows = append(p.Windows, presetWindow{app, "tiled", []string{app}})
+		}
+	} else {
+		p.Windows = []presetWindow{{"", layout, apps}}
+	}
+	return p
+}
+
+const builtins = 6
 
 func standardPresets(agent string) []preset {
 	return []preset{
-		{"Classic", "windows", []string{"nvim", agent, "shell"}},
-		{"Shell", "tiled", []string{"shell"}},
-		{"Code", "even-vertical", []string{"nvim", "shell"}},
-		{"Agent", "main-vertical", []string{agent, "shell"}},
-		{"Pair", "even-horizontal", []string{agent, otherAgent(agent)}},
+		{"Classic", []presetWindow{
+			{"Editor", "tiled", []string{"nvim"}},
+			{providerName(agent), "wide-left", []string{agent, "shell"}},
+		}},
+		simplePreset("Shell", "tiled", "shell"),
+		simplePreset("Code", "even-vertical", "nvim", "shell"),
+		simplePreset("Agent", "main-vertical", agent, "shell"),
+		simplePreset("Pair", "even-horizontal", agent, otherAgent(agent)),
+		{"Studio", []presetWindow{
+			{"Editor", "tiled", []string{"nvim"}},
+			{"Agents", "pair-bottom", []string{"codex", "claude", "shell"}},
+		}},
 	}
 }
 
@@ -56,16 +91,25 @@ func readPresets(root, agent string) ([]preset, error) {
 	if err != nil {
 		return nil, err
 	}
-	var custom []preset
+	var custom []struct {
+		preset
+		Layout string
+		Apps   []string
+	}
 	if err = json.Unmarshal(data, &custom); err != nil {
 		return nil, err
 	}
-	for _, p := range custom {
+	for _, saved := range custom {
+		p := saved.preset
+		if p.Windows == nil {
+			p = simplePreset(p.Name, saved.Layout, saved.Apps...)
+		}
 		if err = p.validate(); err != nil {
 			return nil, err
 		}
+		presets = append(presets, p)
 	}
-	return append(presets, custom...), nil
+	return presets, nil
 }
 
 func savePreset(root string, presets []preset, p preset) ([]preset, int, error) {
@@ -136,15 +180,17 @@ func (l launch) start(db *store.DB, client, side string) error {
 			return err
 		}
 	}
-	for _, app := range l.preset.Apps {
-		if app != "shell" {
-			if _, err := exec.LookPath(app); err != nil {
-				return err
+	for _, w := range l.preset.Windows {
+		for _, app := range w.Apps {
+			if app != "shell" {
+				if _, err := exec.LookPath(app); err != nil {
+					return err
+				}
 			}
 		}
 	}
 	if l.autoReview {
-		if _, err := exec.LookPath(otherAgent(l.preset.Apps[0])); err != nil {
+		if _, err := exec.LookPath(otherAgent(l.preset.Windows[0].Apps[0])); err != nil {
 			return err
 		}
 	}
@@ -153,7 +199,7 @@ func (l launch) start(db *store.DB, client, side string) error {
 		return err
 	}
 	path := l.node.path
-	size, err := tmux.Output("display-message", "-p", "-t", side, "#{window_width} #{window_height}")
+	size, err := tmux.Output("display-message", "-p", "-c", client, "#{client_width} #{client_height}")
 	if err != nil {
 		return err
 	}
@@ -201,47 +247,58 @@ func (l launch) start(db *store.DB, client, side string) error {
 }
 
 func (p preset) openPanes(args []string, exe, path, prompt, assignment string) (string, error) {
-	var first, last, session string
-	for i, app := range p.Apps {
-		if p.Layout == "windows" {
+	var first, session string
+	for index, window := range p.Windows {
+		if index > 0 {
+			args = []string{"new-window", "-d", "-t", session + ":"}
+		}
+		if window.Name != "" {
+			args = append(args, "-n", window.Name)
+		}
+		var last string
+		for i, app := range window.Apps {
 			if i > 0 {
-				args = []string{"new-window", "-d", "-t", session + ":"}
+				args = []string{"split-window", "-dh", "-t", last}
+				if window.Layout == "wide-left" {
+					args = append(args, "-l", "33%")
+				}
+				if window.Layout == "pair-bottom" && i == 2 {
+					args = []string{"split-window", "-dfv", "-l", "32%", "-t", last}
+				}
 			}
-			args = append(args, "-n", app)
-		} else if i > 0 {
-			args = []string{"split-window", "-dh", "-t", last}
-		}
-		args = append(args, "-P", "-F", "#{session_id} #{pane_id}", "-c", path)
-		if v := os.Getenv("JMUX_STATE_DIR"); v != "" {
-			args = append(args, "-e", "JMUX_STATE_DIR="+v)
-		}
-		switch app {
-		case "nvim":
-			args = append(args, "exec nvim")
-		case "claude", "codex":
-			args = append(args, exe, "run")
-			if assignment != "" {
-				args = append(args, "--assignment", assignment)
+			args = append(args, "-P", "-F", "#{session_id} #{pane_id}", "-c", path)
+			if v := os.Getenv("JMUX_STATE_DIR"); v != "" {
+				args = append(args, "-e", "JMUX_STATE_DIR="+v)
 			}
-			args = append(args, app)
-			if prompt != "" {
-				args = append(args, prompt)
+			switch app {
+			case "nvim":
+				args = append(args, "exec nvim")
+			case "claude", "codex":
+				args = append(args, exe, "run")
+				if assignment != "" {
+					args = append(args, "--assignment", assignment)
+				}
+				args = append(args, app)
+				if prompt != "" {
+					args = append(args, prompt)
+				}
 			}
-		}
-		result, err := tmux.Output(args...)
-		if err != nil {
-			return "", err
-		}
-		var ok bool
-		session, last, ok = strings.Cut(result, " ")
-		if !ok || session == "" || last == "" {
-			return "", errors.New("missing tmux session or pane")
-		}
-		if i == 0 {
-			first = last
-		} else if p.Layout != "windows" {
-			if err := tmux.Run("select-layout", "-t", first, p.Layout); err != nil {
+			result, err := tmux.Output(args...)
+			if err != nil {
 				return "", err
+			}
+			var ok bool
+			session, last, ok = strings.Cut(result, " ")
+			if !ok || session == "" || last == "" {
+				return "", errors.New("missing tmux session or pane")
+			}
+			if first == "" {
+				first = last
+			}
+			if i > 0 && window.Layout != "pair-bottom" && window.Layout != "wide-left" {
+				if err := tmux.Run("select-layout", "-t", last, window.Layout); err != nil {
+					return "", err
+				}
 			}
 		}
 	}

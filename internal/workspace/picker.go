@@ -15,13 +15,18 @@ import (
 )
 
 type model struct {
-	db                                  *store.DB
-	origin                              string
-	all, filtered                       []item
-	width, height, index                int
-	query, mode, text, message, summary string
-	selected                            *item
-	preview                             string
+	pickerList
+	db                           *store.DB
+	origin                       string
+	mode, text, message, summary string
+	preview                      string
+}
+
+type pickerList struct {
+	all, filtered        []item
+	width, height, index int
+	query                string
+	selected             *item
 }
 
 func matches(q, s string) bool {
@@ -39,7 +44,7 @@ func matches(q, s string) bool {
 	return true
 }
 
-func (m *model) filter() {
+func (m *pickerList) filter() {
 	m.filtered = nil
 	m.index = 0
 	for _, i := range m.all {
@@ -60,7 +65,7 @@ func (m *model) load() error {
 	return err
 }
 
-func (m *model) current() *item {
+func (m *pickerList) current() *item {
 	if len(m.filtered) == 0 {
 		return nil
 	}
@@ -134,19 +139,6 @@ func (i item) linked() bool {
 func (m *model) search(k tea.KeyPressMsg) tea.Cmd {
 	i := m.current()
 	switch k.String() {
-	case "esc":
-		return tea.Quit
-	case "down", "ctrl+j", "tab":
-		if m.index+1 < len(m.filtered) {
-			m.index++
-		}
-	case "up", "ctrl+k", "shift+tab":
-		m.index = max(m.index-1, 0)
-	case "enter":
-		if i != nil {
-			m.selected = i
-			return tea.Quit
-		}
 	case "ctrl+n":
 		if i != nil {
 			m.mode = "new"
@@ -171,6 +163,33 @@ func (m *model) search(k tea.KeyPressMsg) tea.Cmd {
 		if err := m.load(); err != nil {
 			m.message = err.Error()
 		}
+	default:
+		before := m.current()
+		if cmd := m.navigate(k); cmd != nil {
+			return cmd
+		}
+		if before == m.current() {
+			return nil
+		}
+	}
+	return m.inspect()
+}
+
+func (m *pickerList) navigate(k tea.KeyPressMsg) tea.Cmd {
+	switch k.String() {
+	case "esc", "ctrl+c":
+		return tea.Quit
+	case "down", "ctrl+j", "tab":
+		if m.index+1 < len(m.filtered) {
+			m.index++
+		}
+	case "up", "ctrl+k", "shift+tab":
+		m.index = max(m.index-1, 0)
+	case "enter":
+		if i := m.current(); i != nil {
+			m.selected = i
+			return tea.Quit
+		}
 	case "backspace":
 		m.query = back(m.query)
 		m.filter()
@@ -184,7 +203,7 @@ func (m *model) search(k tea.KeyPressMsg) tea.Cmd {
 		m.query += k.Text
 		m.filter()
 	}
-	return m.inspect()
+	return nil
 }
 
 func clean(s string) string {
@@ -278,7 +297,8 @@ func (m *model) View() tea.View {
 }
 
 func Pick(db *store.DB, client, origin string) error {
-	m := &model{db: db, origin: origin, width: 80, height: 24}
+	m := &model{db: db, origin: origin}
+	m.width, m.height = 80, 24
 	if err := m.load(); err != nil {
 		return err
 	}

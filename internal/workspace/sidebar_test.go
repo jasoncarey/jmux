@@ -1,6 +1,8 @@
 package workspace
 
 import (
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -103,30 +105,97 @@ func TestSidebarOpenTaskFollowsRefresh(t *testing.T) {
 	}
 }
 
+func TestControllerPresetMenu(t *testing.T) {
+	m := sampleSidebar()
+	m.menuPage("presets", "")
+	for _, row := range m.menu.rows {
+		if row.label == "Studio" && row.detail == "2 windows" && strings.Contains(row.path, "Codex · Claude · Shell") {
+			return
+		}
+	}
+	t.Fatal("missing editor and agents setup")
+}
+
+func TestControllerEditWindows(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "presets.json"), []byte(`[{"Name":"Local","Layout":"windows","Apps":["nvim","shell"]}]`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	presets, err := readPresets(root, "claude")
+	if err != nil || len(presets[builtins].Windows) != 2 {
+		t.Fatal(presets, err)
+	}
+	m := sampleSidebar()
+	m.mode, m.edit = "setup", simplePreset("Custom", "tiled", "nvim")
+	for _, key := range []string{"n", "4", "3", "1", "tab", "enter"} {
+		m.panelKey(key)
+	}
+	if m.mode != "name" {
+		t.Fatal(m.message)
+	}
+	_, idx, err := savePreset(root, presets, m.edit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved, err := readPresets(root, "codex")
+	if err != nil || len(saved[idx].Windows) != 2 || saved[idx].Windows[1].Layout != "even-horizontal" ||
+		!slices.Equal(saved[idx].Windows[1].Apps, []string{"codex", "claude", "shell"}) {
+		t.Fatal(saved, err)
+	}
+}
+
+func TestControllerFocusKey(t *testing.T) {
+	m := sampleSidebar()
+	m.pane = "client:42"
+	m.key(tea.KeyPressMsg{Code: 'a', Mod: tea.ModCtrl})
+	if m.key(tea.KeyPressMsg{Code: 'f', Text: "f"}) == nil {
+		t.Fatal("expected Ctrl-a f to return to the workspace")
+	}
+}
+
+func TestControllerGroupsWindows(t *testing.T) {
+	s := attention.Snapshot{Panes: map[string]attention.Pane{
+		"%1": {Name: "dev", Session: "$1", WindowName: "Editor", WindowIndex: 1, Command: "nvim"},
+		"%2": {Name: "dev", Session: "$1", WindowName: "Agents", WindowIndex: 2},
+		"%3": {Name: "dev", Session: "$1", WindowName: "Agents", WindowIndex: 2, Index: 1, Active: true},
+	}}
+	m := sampleSidebar()
+	m.data.nodes = sideTree(combine(s, nil), s, nil, "client:42")
+	m.filter("")
+	if len(m.rows) != 6 || m.rows[2].label != "Editor" || m.rows[3].label != "Agents" || m.rows[5].parent != m.rows[3].key {
+		t.Fatal(m.rows)
+	}
+	m.index = 3
+	m.foldNode(true)
+	if len(m.rows) != 4 || len(m.data.treeOptions(item{})) != 2 {
+		t.Fatal("folding a window must hide only its panes and keep one launcher entry")
+	}
+}
+
 func TestSidebarPresets(t *testing.T) {
 	root := t.TempDir()
 	presets := standardPresets("codex")
 	for _, bad := range []preset{
-		{"Shell", "tiled", []string{"codex"}},
-		{"custom", "tiled", []string{"rm -r"}},
-		{"custom", "unknown", []string{"shell"}},
-		{"custom", "tiled", nil},
+		simplePreset("Shell", "tiled", "codex"),
+		simplePreset("custom", "tiled", "rm -r"),
+		simplePreset("custom", "unknown", "shell"),
+		simplePreset("custom", "tiled"),
 	} {
 		if _, _, err := savePreset(root, presets, bad); err == nil {
 			t.Fatalf("accepted %+v", bad)
 		}
 	}
-	p := preset{"Studio", "tiled", []string{"shell", "codex"}}
+	p := simplePreset("Workbench", "tiled", "shell", "codex")
 	next, idx, err := savePreset(root, presets, p)
 	if err != nil {
 		t.Fatal(err)
 	}
-	p.Apps = []string{"nvim", "shell"}
+	p.Windows[0].Apps = []string{"nvim", "shell"}
 	if _, _, err := savePreset(root, next, p); err != nil {
 		t.Fatal(err)
 	}
 	saved, err := readPresets(root, "claude")
-	if err != nil || len(saved) != len(next) || !slices.Equal(saved[idx].Apps, p.Apps) {
+	if err != nil || len(saved) != len(next) || !slices.Equal(saved[idx].Windows[0].Apps, p.Windows[0].Apps) {
 		t.Fatal(saved, err)
 	}
 }
@@ -162,7 +231,7 @@ func TestSessionMenu(t *testing.T) {
 		t.Fatal(m.menu.rows)
 	}
 	m.menuKey("enter")
-	if m.menu.current().label != "Classic" || m.menu.current().detail != "windows" {
+	if m.menu.current().label != "Classic" || m.menu.current().detail != "2 windows" {
 		t.Fatal(m.menu.current())
 	}
 	m.menuKey("esc")
@@ -373,6 +442,31 @@ func TestSidebarReviewLaunch(t *testing.T) {
 	}
 }
 
+func TestClassicAgentToggle(t *testing.T) {
+	m := sampleSidebar()
+	m.popup, m.agent, m.width = true, "claude", 70
+	m.menu.newTree = true
+	m.menuPage("presets", "")
+	m.menuKey("a")
+	if m.menu.current().path != "Neovim / Codex · Shell" {
+		t.Fatal(m.menu.current())
+	}
+	m.menuKey("enter")
+	if m.mode != "branch" || !strings.Contains(ansi.Strip(m.View().Content), "Neovim / Codex · Shell") {
+		t.Fatal(m.View().Content)
+	}
+	m.key(tea.KeyPressMsg{Code: tea.KeyEsc})
+	m.Update(tea.MouseClickMsg{X: 7, Y: m.height - 4, Button: tea.MouseLeft})
+	if m.menu.current().path != "Neovim / Claude · Shell" {
+		t.Fatal(m.menu.current())
+	}
+	m.menuKey("j")
+	m.menuKey("a")
+	if m.agent != "claude" || strings.Contains(ansi.Strip(m.View().Content), "Use Codex") {
+		t.Fatal("Shell should have no agent toggle")
+	}
+}
+
 func TestPopupPresetsAndInputs(t *testing.T) {
 	m := sampleSidebar()
 	m.popup, m.agent, m.width, m.height = true, "claude", 70, 24
@@ -383,7 +477,7 @@ func TestPopupPresetsAndInputs(t *testing.T) {
 	if m.mode != "presets" || strings.Contains(screen, "Bug fix") {
 		t.Fatal("bug fix still available as a preset")
 	}
-	for _, want := range []string{"Neovim · Claude · Shell", "Neovim · Shell", "Claude · Codex", "Session preset"} {
+	for _, want := range []string{"Neovim / Claude · Shell", "a  Use Codex", "Neovim · Shell", "Claude · Codex", "Session preset"} {
 		if !strings.Contains(screen, want) {
 			t.Fatalf("missing %q\n%s", want, screen)
 		}

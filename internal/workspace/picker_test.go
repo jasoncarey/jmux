@@ -8,7 +8,9 @@ import (
 )
 
 func TestPicker(t *testing.T) {
-	m := model{width: 54, height: 12, all: []item{{name: "api/feature", branch: "fix/currency"}, {name: "docs"}}}
+	var m model
+	m.width, m.height = 54, 12
+	m.all = []item{{name: "api/feature", branch: "fix/currency"}, {name: "docs"}}
 	m.query = "APft"
 	m.filter()
 	if len(m.filtered) != 1 || !strings.Contains(m.View().Content, "api/feature") {
@@ -46,7 +48,8 @@ func TestPickerActions(t *testing.T) {
 		{main, 'r', ""}, {session, 'r', "rename"},
 		{linked, 'x', ""}, {session, 'x', "close"},
 	} {
-		m := model{filtered: []item{test.row}}
+		var m model
+		m.filtered = []item{test.row}
 		m.Update(tea.KeyPressMsg{Code: test.key, Mod: tea.ModCtrl})
 		if m.mode != test.mode {
 			t.Fatalf("ctrl+%c on %+v: got %q, want %q", test.key, test.row, m.mode, test.mode)

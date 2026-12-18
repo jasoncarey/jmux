@@ -32,6 +32,7 @@ type sideModel struct {
 	branch, instruction             string
 	autoReview                      bool
 	popup, launchOnStart            bool
+	prefix                          bool
 	completed                       string
 	refreshing, again, busy, follow bool
 }
@@ -41,6 +42,25 @@ func Sidebar(db *store.DB, origin string, launch bool) error {
 	if pane == "" {
 		return errors.New("sidebar requires a tmux pane")
 	}
+	return runSidebar(db, origin, pane, launch)
+}
+
+func Controller(db *store.DB, origin string, args []string) error {
+	if len(args) != 1 && (len(args) != 2 || args[1] != "--new") {
+		return errors.New("expected workspace client PID and optional --new")
+	}
+	side := "client:" + args[0]
+	if _, _, err := sidebarTarget(side); err != nil {
+		return err
+	}
+	if len(args) == 2 {
+		var result popupResult
+		return result.open(side, "pins", "", cmp.Or(os.Getenv("JMUX_PROVIDER"), "claude"), 0, db.Root)
+	}
+	return runSidebar(db, origin, side, false)
+}
+
+func runSidebar(db *store.DB, origin, pane string, launch bool) error {
 	m := &sideModel{db: db, origin: origin, pane: pane, agent: cmp.Or(os.Getenv("JMUX_PROVIDER"), "claude"), width: sideWidth, height: 24, fold: map[string]bool{}}
 	if !provider.Supported(m.agent) {
 		return errors.New("JMUX_PROVIDER must be claude or codex")
@@ -51,8 +71,10 @@ func Sidebar(db *store.DB, origin string, launch bool) error {
 		return err
 	}
 	m.launchOnStart = launch
-	if err = tmux.Run("set-option", "-p", "-t", pane, "@jmux_sidebar", "1"); err != nil {
-		return err
+	if !isController(pane) {
+		if err = tmux.Run("set-option", "-p", "-t", pane, "@jmux_sidebar", "1"); err != nil {
+			return err
+		}
 	}
 	_, err = tea.NewProgram(m, tea.WithColorProfile(colorprofile.TrueColor)).Run()
 	return err
@@ -107,6 +129,9 @@ func (m *sideModel) update(msg tea.Msg) tea.Cmd {
 		return tea.Batch(m.refresh(false), sideTimer())
 	case sideData:
 		m.refreshing = false
+		if errors.Is(k.err, errClientGone) && isController(m.pane) {
+			return tea.Quit
+		}
 		if m.again {
 			m.again = false
 			return m.refresh(true)
@@ -115,7 +140,7 @@ func (m *sideModel) update(msg tea.Msg) tea.Cmd {
 			m.message = k.err.Error()
 		} else {
 			key := m.current().key
-			if m.follow {
+			if m.follow || m.mode == "" && m.query == "" && m.current().current && m.data.active != k.active {
 				key = ""
 				m.follow = false
 			}
@@ -163,6 +188,9 @@ func (m *sideModel) update(msg tea.Msg) tea.Cmd {
 			m.typeText(clean(k.Content))
 		}
 	case tea.KeyPressMsg:
+		if isController(m.pane) && !m.popup && m.mode == "" && k.String() == "q" {
+			return tea.Quit
+		}
 		if !m.busy {
 			return m.key(k)
 		}
@@ -208,6 +236,9 @@ func (m *sideModel) update(msg tea.Msg) tea.Cmd {
 		}
 		if m.busy || k.Button != tea.MouseLeft || (m.mode != "" && !m.inMenu()) {
 			break
+		}
+		if k.Y == m.height-4 && k.X >= 2 && k.X < 2+len(m.agentToggle()) {
+			return m.menuKey("a")
 		}
 		lines := m.visibleRows()
 		y := k.Y - m.bodyTop()
@@ -260,8 +291,19 @@ func (m *sideModel) toggle() {
 	m.filter(n.key)
 }
 
+func (m *sideModel) toggleAgent() {
+	m.agent = otherAgent(m.agent)
+	copy(m.presets, standardPresets(m.agent))
+}
+
 func (m *sideModel) key(k tea.KeyPressMsg) tea.Cmd {
 	key := k.String()
+	if isController(m.pane) && !m.popup && m.mode == "" {
+		if m.prefix && key == "f" {
+			key = "tab"
+		}
+		m.prefix = key == "ctrl+a"
+	}
 	if m.multiline() {
 		m.scroll = 0
 	}
@@ -358,8 +400,7 @@ func (m *sideModel) key(k tea.KeyPressMsg) tea.Cmd {
 	case "ctrl+g":
 		return m.refresh(true)
 	case "a":
-		m.agent = otherAgent(m.agent)
-		copy(m.presets, standardPresets(m.agent))
+		m.toggleAgent()
 		m.message = "Task agent · " + providerName(m.agent)
 	case "p":
 		m.choice = (m.choice + 1) % len(m.presets)
@@ -445,19 +486,29 @@ func (m *sideModel) panelKey(key string) tea.Cmd {
 			m.mode = ""
 		}
 	case "setup":
+		last := len(m.edit.Windows) - 1
+		w := &m.edit.Windows[last]
 		switch key {
+		case "n":
+			if len(w.Apps) > 0 && len(m.edit.Windows) < 6 {
+				m.edit.Windows = append(m.edit.Windows, presetWindow{Layout: "tiled"})
+			}
 		case "1", "2", "3", "4":
-			if len(m.edit.Apps) < 6 {
-				m.edit.Apps = append(m.edit.Apps, apps[key[0]-'1'])
+			if len(w.Apps) < 6 {
+				w.Apps = append(w.Apps, apps[key[0]-'1'])
 			}
 		case "backspace":
-			if n := len(m.edit.Apps); n > 0 {
-				m.edit.Apps = m.edit.Apps[:n-1]
+			if n := len(w.Apps); n > 0 {
+				w.Apps = w.Apps[:n-1]
+			} else if last > 0 {
+				m.edit.Windows = m.edit.Windows[:last]
 			}
 		case "tab", "l", "right":
-			m.edit.Layout = layouts[(slices.Index(layouts, m.edit.Layout)+1)%len(layouts)]
+			w.Layout = layouts[(slices.Index(layouts, w.Layout)+1)%len(layouts)]
 		case "enter":
-			if len(m.edit.Apps) > 0 {
+			if err := m.edit.validate(); err != nil {
+				m.message = err.Error()
+			} else {
 				m.mode = "name"
 			}
 		}
@@ -488,6 +539,7 @@ func (m *sideModel) submit() tea.Cmd {
 		n := m.current()
 		if n.key != "" {
 			delete(m.fold, n.parent)
+			delete(m.fold, "session:"+n.sessionID)
 			delete(m.fold, "repo:"+n.root)
 			m.query = ""
 			m.filter(n.key)
@@ -540,7 +592,7 @@ func (m *sideModel) run(action string) tea.Cmd {
 		} else {
 			l.instruction, l.autoReview = m.instruction, m.autoReview
 		}
-		l.preset = preset{"Task", "tiled", []string{agent}}
+		l.preset = simplePreset("Task", "tiled", agent)
 	}
 	name := m.input
 	m.mode, m.input, m.busy = "", "", true
@@ -550,22 +602,26 @@ func (m *sideModel) run(action string) tea.Cmd {
 	m.message = "Working…"
 	nodes := m.data.nodes
 	return func() tea.Msg {
-		client, err := sidebarClient(side)
+		client, _, err := sidebarTarget(side)
 		if err != nil {
 			return sideDone{action, err}
 		}
 		switch action {
 		case "back":
-			err = tmux.Run("last-pane", "-t", side)
+			if isController(side) {
+				err = focusWorkspace()
+			} else {
+				err = tmux.Run("last-pane", "-t", side)
+			}
 		case "visit":
-			target := n.pane
+			target := cmp.Or(n.pane, n.windowPane)
 			if target == "" && n.pending() {
 				target = n.runs[0].Pane
 			}
 			if target == "" {
 				for _, child := range nodes {
-					if child.parent == n.key && child.pane != "" && (target == "" || child.current) {
-						target = child.pane
+					if pane := cmp.Or(child.pane, child.windowPane); child.parent == n.key && pane != "" && (target == "" || child.current) {
+						target = pane
 					}
 				}
 			}

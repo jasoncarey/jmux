@@ -84,13 +84,25 @@ func (m *sideModel) row(i int) string {
 		if n.folder() {
 			pad, mark, fg = 0, arrow+" ▰", bright
 		} else {
+			if n.windowPane != "" {
+				pad = 4
+			}
 			mark = arrow + " " + mark
-			if n.current {
+			if n.current && (n.windowPane == "" || n.windowPane == m.data.active) {
 				color = cyan
 			}
 		}
 	} else {
 		pad = 6
+		if strings.HasPrefix(n.parent, "window:") {
+			pad = 8
+		}
+		if n.pane != "" && n.pane == m.data.active && strings.HasPrefix(n.key, "pane:") {
+			fg = bright
+			if i != m.index {
+				bg = surface
+			}
+		}
 	}
 	prefix := strings.Repeat(" ", pad) + mark + "  "
 	badge := detail
@@ -121,7 +133,7 @@ func (m *sideModel) panel() []string {
 	case "task branch":
 		return []string{m.target.groupName(), "", "Start " + providerName(m.agent) + " in a new worktree.", "", "The agent will run checks and draft a pull request for review."}
 	case "name":
-		return []string{m.edit.appNames(), "", m.edit.Layout, "", "Choose a name for this setup."}
+		return []string{m.edit.appNames(), "", "Choose a name for this setup."}
 	case "help":
 		return []string{
 			"Navigate", "", "  j k   Move up or down", "  h l   Fold or expand",
@@ -141,7 +153,11 @@ func (m *sideModel) panel() []string {
 	case "note":
 		return m.target.taskPanel()
 	case "setup":
-		return []string{"Edit setup", "", "  " + m.edit.Layout, "", m.edit.appNames(), "", "  1   Add shell", "  2   Add Neovim", "  3   Add Claude", "  4   Add Codex", "", "  ⌫   Remove last pane", "  Tab Change layout", "", "  Enter to name and save"}
+		rows := []string{"Edit setup", ""}
+		for i, w := range m.edit.Windows {
+			rows = append(rows, fmt.Sprintf("  %d  %s   %s", i+1, w.Layout, cmp.Or(w.appNames(), "Add a pane")))
+		}
+		return append(rows, "", "  1 Shell   2 Neovim   3 Claude   4 Codex", "", "  n   Add window", "  ⌫   Remove last pane or empty window", "  Tab Change last window layout", "", "  Enter to name and save")
 	case "branch":
 		p := m.presets[m.choice]
 		return []string{m.target.groupName(), "", p.Name, p.appNames(), "", "Start from origin/HEAD"}
@@ -341,7 +357,9 @@ func (m *sideModel) View() tea.View {
 			switch m.mode {
 			case "":
 				lines = append(lines, paint(2, cyan, sidebar, "")+paint(1, selected, sidebar, "◖")+paint(w-6, cyan, selected, " p  "+p.Name+"   ·   e Edit")+paint(1, selected, sidebar, "◗")+paint(2, cyan, sidebar, ""))
-			case "pins", "worktrees", "presets":
+			case "presets":
+				add(cyan, "  "+m.agentToggle())
+			case "pins", "worktrees":
 				add(cyan, "  ^G Refresh")
 			case "setup":
 				add(muted, "  1–4 Add   ⌫ Remove")

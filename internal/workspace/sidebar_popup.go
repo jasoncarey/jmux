@@ -33,7 +33,7 @@ func (m *sideModel) dialog(mode string) tea.Cmd {
 }
 
 func (r *popupResult) open(side, mode, key, agent string, choice int, root string) error {
-	client, err := sidebarClient(side)
+	client, target, err := sidebarTarget(side)
 	if err != nil {
 		return err
 	}
@@ -60,7 +60,12 @@ func (r *popupResult) open(side, mode, key, agent string, choice int, root strin
 	if w < 20 || h < 12 {
 		return errors.New("enlarge terminal to open popup")
 	}
-	args := []string{"display-popup", "-c", client, "-t", side, "-EE", "-b", "rounded",
+	if isController(side) {
+		if err := focusWorkspace(); err != nil {
+			return err
+		}
+	}
+	args := []string{"display-popup", "-c", client, "-t", target, "-EE", "-b", "rounded",
 		"-S", "fg=#7aa2f7,bg=#16161e", "-s", "fg=#c0caf5,bg=#16161e",
 		"-w", strconv.Itoa(w), "-h", strconv.Itoa(h), "-d", "#{pane_current_path}",
 		"-e", "JMUX_STATE_DIR=" + root, "-e", "JMUX_PROVIDER=" + agent}
@@ -69,13 +74,13 @@ func (r *popupResult) open(side, mode, key, agent string, choice int, root strin
 			args = append(args, "-e", name+"="+v)
 		}
 	}
-	args = append(args, exe, "__sidebar_popup", side, mode, key, strconv.Itoa(choice))
+	args = append(args, exe, "__sidebar_popup", side, mode, key, strconv.Itoa(choice), target)
 	// display-popup waits for the user. The ordinary tmux command timeout is four seconds.
 	if _, err = command.OutputContext(context.Background(), "tmux", args...); err != nil {
 		return err
 	}
-	result, err := tmux.Output("show-options", "-pqv", "-t", side, "@jmux_popup_result", ";",
-		"set-option", "-pu", "-t", side, "@jmux_popup_result")
+	result, err := tmux.Output("show-options", "-pqv", "-t", target, "@jmux_popup_result", ";",
+		"set-option", "-pu", "-t", target, "@jmux_popup_result")
 	if err != nil || result == "" {
 		return err
 	}
@@ -93,7 +98,7 @@ func (r *popupResult) open(side, mode, key, agent string, choice int, root strin
 }
 
 func SidebarPopup(db *store.DB, origin string, args []string) error {
-	if len(args) != 4 {
+	if len(args) != 5 {
 		return errors.New("invalid sidebar popup")
 	}
 	side, mode, key := args[0], args[1], args[2]
@@ -114,7 +119,10 @@ func SidebarPopup(db *store.DB, origin string, args []string) error {
 	switch mode {
 	case "setup":
 		m.edit = presets[choice]
-		m.edit.Apps = slices.Clone(m.edit.Apps)
+		m.edit.Windows = slices.Clone(m.edit.Windows)
+		for i, w := range m.edit.Windows {
+			m.edit.Windows[i].Apps = slices.Clone(w.Apps)
+		}
 	case "help":
 	case "pins", "task branch", "note", "review", "rename", "close", "remove":
 		m.data = loadSide(db, origin, side, sideData{})
@@ -138,5 +146,5 @@ func SidebarPopup(db *store.DB, origin string, args []string) error {
 	if m.completed == "" {
 		return nil
 	}
-	return tmux.Run("set-option", "-p", "-t", side, "@jmux_popup_result", fmt.Sprint(m.completed, " ", m.choice))
+	return tmux.Run("set-option", "-p", "-t", args[4], "@jmux_popup_result", fmt.Sprint(m.completed, " ", m.choice))
 }
