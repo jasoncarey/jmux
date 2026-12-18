@@ -18,6 +18,7 @@ type Pane struct {
 
 type Run struct {
 	ID, Pane, Provider, State, Command string
+	Conversation                       string
 	worker                             string
 	pid                                int
 	Changed, Seen                      float64

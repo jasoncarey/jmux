@@ -84,7 +84,7 @@ func snapshot(db *store.DB, update bool) (Snapshot, error) {
 }
 
 func serverRuns(db *store.DB, server string) ([]Run, error) {
-	rows, err := db.Query(`SELECT id,pane,provider,pid,state,changed,seen,ifnull(command,''),ifnull(worker,'')
+	rows, err := db.Query(`SELECT id,pane,provider,pid,state,changed,seen,ifnull(command,''),ifnull(worker,''),ifnull(conversation,'')
  FROM runs LEFT JOIN check_workers ON run_id=id WHERE server=? AND dismissed=0`, server)
 	if err != nil {
 		return nil, err
@@ -93,7 +93,7 @@ func serverRuns(db *store.DB, server string) ([]Run, error) {
 	var runs []Run
 	for rows.Next() {
 		var r Run
-		if err = rows.Scan(&r.ID, &r.Pane, &r.Provider, &r.pid, &r.State, &r.Changed, &r.Seen, &r.Command, &r.worker); err != nil {
+		if err = rows.Scan(&r.ID, &r.Pane, &r.Provider, &r.pid, &r.State, &r.Changed, &r.Seen, &r.Command, &r.worker, &r.Conversation); err != nil {
 			return nil, err
 		}
 		runs = append(runs, r)

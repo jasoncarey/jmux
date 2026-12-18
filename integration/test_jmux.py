@@ -115,7 +115,10 @@ for line in sys.stdin:
     def read(self):
         data = b""
         while select.select([self.fd], [], [], 0.01)[0]:
-            data += os.read(self.fd, 65536)
+            chunk = os.read(self.fd, 65536)
+            if not chunk:
+                break
+            data += chunk
         return data.decode(errors="replace")
 
     def wait(self, condition):
@@ -806,6 +809,10 @@ print('{"findings":[]}')"""
         binary.parent.mkdir(exist_ok=True)
         binary.symlink_to(SOURCE / "bin/jmux")
         self.socket = str(self.home / f".local/state/jmux-{kind}/{kind}.sock")
+        self.start_preview(kind)
+
+    def start_preview(self, kind):
+        launcher = self.home / "integrations"
         child, self.fd = pty.fork()
         if not child:
             fcntl.ioctl(0, termios.TIOCSWINSZ, struct.pack("HHHH", 38, 144, 0, 0))
@@ -815,10 +822,70 @@ print('{"findings":[]}')"""
         self.addCleanup(os.close, self.fd)
         self.addCleanup(subprocess.run, ["tmux", "-S", self.socket, "kill-server"],
                         env=self.env.copy(), stderr=subprocess.DEVNULL, timeout=5)
-        self.wait(lambda: Path(self.socket).exists())
-        self.wait(lambda: self.tmux("list-clients"))
+        self.wait(lambda: self.preview_clients())
         if kind == "preview":
             self.wait(lambda: "workspace" in self.read())
+
+    def preview_clients(self):
+        return subprocess.run(["tmux", "-S", self.socket, "list-clients"], env=self.env,
+                              check=False, capture_output=True, timeout=5).stdout.strip()
+
+    def test_controller_restore(self):
+        self.preview("controller")
+        exe = str(self.home / "bin/controller/jmux")
+        editor = self.home / "bin/nvim"
+        editor.write_text('#!/bin/sh\necho opened >> "$HOME/editors"\nexec /bin/bash --norc\n')
+        editor.chmod(0o755)
+        session = "api/restore me"
+        self.tmux("new-window", "-d", "-t", "home:", "-n", "Unknown", "-c", str(self.repo), exe, "run", "claude")
+        self.wait_ready("home:Unknown")
+        self.tmux("new-session", "-ds", session, "-c", str(self.repo), "-n", "Editor", "exec nvim")
+        codex = self.tmux("new-window", "-P", "-F", "#{pane_id}", "-t", session + ":", "-n", "Agents",
+                          "-c", str(self.repo), exe, "run", "codex", "do not repeat")
+        claude = self.tmux("split-window", "-hP", "-F", "#{pane_id}", "-t", codex,
+                           "-c", str(self.repo), exe, "run", "claude", "another private prompt")
+        self.tmux("split-window", "-dfv", "-l", "32%", "-t", claude, "-c", str(self.repo))
+        self.tmux("switch-client", "-t", claude)
+        for pane, name in [(codex, "codex"), (claude, "claude")]:
+            self.wait_ready(pane)
+            self.event(pane, "SessionStart", session_id=name + "-123")
+        def geometry():
+            return self.tmux("list-panes", "-s", "-t", session, "-F",
+                             "#{window_index} #{window_name} #{window_active} #{pane_active} "
+                             "#{pane_left} #{pane_top} #{pane_width} #{pane_height} #{pane_current_path}")
+        before = geometry()
+        layout = self.home / ".local/state/jmux-controller/layout.json"
+        self.tmux("refresh-client", "-S")
+        def saved():
+            self.read()
+            return layout.exists() and all(name in layout.read_text() for name in ("claude-123", "codex-123"))
+        self.wait(saved)
+        self.assertNotIn("do not repeat", layout.read_text())
+        self.assertNotIn("another private prompt", layout.read_text())
+        self.assertEqual(layout.stat().st_mode & 0o077, 0)
+        self.tmux("kill-server")
+        self.wait(lambda: not self.preview_clients())
+        self.start_preview("controller")
+        self.assertEqual(self.tmux("list-clients", "-F", "#{session_name}"), session)
+        self.assertEqual(geometry(), before)
+        self.tmux("send-keys", "-t", "home:Unknown", "pwd > shell-fallback", "Enter")
+        self.wait(lambda: (self.repo / "shell-fallback").exists())
+        self.assertEqual((self.repo / "shell-fallback").read_text().strip(), str(self.repo))
+        self.wait(lambda: (self.home / "editors").read_text().count("opened") == 2)
+        for provider, option in (("claude", "--resume"), ("codex", "resume")):
+            path = self.home / ("args-" + provider)
+            self.wait(lambda path=path, expected=[option, provider + "-123"]: json.loads(path.read_text()) == expected)
+        self.assertEqual(self.tmux("list-sessions", "-F", "#{session_name}").splitlines(), [session, "home"])
+        os.write(self.fd, b"input resumed\r")
+        self.wait(lambda: (self.home / "input-claude").exists())
+        self.tmux("kill-session", "-t", "home")
+        self.wait(lambda: saved() and len(json.loads(layout.read_text())) == 1)
+        self.tmux("kill-server")
+        self.wait(lambda: not self.preview_clients())
+        self.start_preview("controller")
+        self.assertEqual(self.tmux("list-sessions", "-F", "#{session_name}"), session)
+        self.assertEqual(geometry(), before)
+        self.wait_ready(session + ":Agents")
 
     def test_controller_ghostty(self):
         self.env["TERM_PROGRAM"] = "ghostty"

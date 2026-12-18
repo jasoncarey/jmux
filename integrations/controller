@@ -28,8 +28,17 @@ case "${1:-}" in
         unset JMUX_WORKTREE JMUX_CLIENT JMUX_RUN FLEET_RUN JMUX_PREVIEW_BIN
         export JMUX_TERMINAL="${TERM_PROGRAM:-}"
         mkdir -p -m 700 "$JMUX_STATE_DIR"
+        set -- new-session -A -s home -c "$PWD"
+        if tmux -S "$socket" has-session 2>/dev/null; then
+            set -- attach-session
+        elif [ -s "$JMUX_STATE_DIR/layout.json" ]; then
+            target=$("$JMUX_SIDEBAR_BIN" __restore)
+            if [ -n "$target" ]; then
+                set -- attach-session -t "$target"
+            fi
+        fi
         exec tmux -S "$socket" -f "$base/controller.conf" \
-            new-session -A -s home -c "$PWD" \; \
+            "$@" \; \
             source-file "$base/controller.conf" \; \
             run-shell -b 'if [ "$JMUX_TERMINAL" = ghostty ]; then "$JMUX_INTEGRATIONS/controller" --focus "#{client_pid}" startup; fi'
         ;;

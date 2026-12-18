@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"regexp"
 	"strings"
 	"syscall"
 	"time"
@@ -22,11 +23,24 @@ func Supported(name string) bool {
 	return name == "claude" || name == "codex"
 }
 
+var conversationID = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$`)
+
 func Launch(db *store.DB, args []string) (err error) {
 	pane, server := os.Getenv("TMUX_PANE"), tmux.ServerID()
 	var archive transcript.Link
 	var assignment string
-	if len(args) > 0 && args[0] == "--assignment" {
+	var resume string
+	if len(args) > 0 && args[0] == "--resume-id" {
+		if len(args) != 3 || !conversationID.MatchString(args[1]) || !Supported(args[2]) {
+			return errors.New("expected a saved conversation ID and provider")
+		}
+		resume = args[1]
+		option := "resume"
+		if args[2] == "claude" {
+			option = "--resume"
+		}
+		args = []string{args[2], option, resume}
+	} else if len(args) > 0 && args[0] == "--assignment" {
 		if len(args) < 3 || args[1] == "" || pane == "" || server == "" {
 			return fmt.Errorf("expected a sidebar task and provider in tmux")
 		}
@@ -71,7 +85,8 @@ func Launch(db *store.DB, args []string) (err error) {
 		if _, err = tx.Exec("DELETE FROM runs WHERE server=? AND pane=? AND command IS NULL", server, pane); err != nil {
 			return err
 		}
-		if _, err = tx.Exec(`INSERT INTO runs(id,server,pane,pid,provider,path,state,changed) VALUES(?,?,?,?,?,?,'unconfirmed',?)`, id, server, pane, os.Getpid(), provider, cwd, store.Now()); err != nil {
+		if _, err = tx.Exec(`INSERT INTO runs(id,server,pane,pid,provider,path,state,changed,conversation)
+ VALUES(?,?,?,?,?,?,'unconfirmed',?,nullif(?,''))`, id, server, pane, os.Getpid(), provider, cwd, store.Now(), resume); err != nil {
 			return err
 		}
 		if err = archive.Register(tx, id); err != nil {

@@ -58,6 +58,12 @@ func run(args []string) (int, error) {
 		return 0, workspace.ShowSidebar(args)
 	case "__sessions":
 		return 0, workspace.PickSession()
+	case "__restore":
+		target, err := workspace.RestoreController()
+		if err == nil {
+			fmt.Println(target)
+		}
+		return 0, err
 	case "overview":
 		return 0, workspace.ShowOverview()
 	case "__supervise":
@@ -155,6 +161,9 @@ func runWithSnapshot(db *store.DB, cmd string, args []string, origin string) (in
 	case "status":
 		if text := s.Summary(); text != "" {
 			fmt.Println(text)
+		}
+		if len(args) == 1 && args[0] == "--save-layout" {
+			return 0, workspace.SaveController(db.Root, s)
 		}
 	case "ack":
 		pane := os.Getenv("TMUX_PANE")

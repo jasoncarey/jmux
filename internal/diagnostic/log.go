@@ -26,7 +26,7 @@ func Start(args []string) {
 	if len(args) > 0 {
 		switch args[0] {
 		case "picker", "list", "status", "next", "ack", "new", "run", "hooks", "hook", "check", "log",
-			"view", "overview", "__overview", "sidebar", "__sidebar", "__sidebar_popup", "__controller", "__sessions", "__processes", "__supervise", "open", "preview",
+			"view", "overview", "__overview", "sidebar", "__sidebar", "__sidebar_popup", "__controller", "__sessions", "__restore", "__processes", "__supervise", "open", "preview",
 			"inspect", "prepare", "review", "task", "transcript", "help", "--help", "-h":
 			cmd = args[0]
 		default:
