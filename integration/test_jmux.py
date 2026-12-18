@@ -996,6 +996,14 @@ end
         self.assertEqual((tree / "installed").read_text(), "installed\n")
         self.assertEqual(self.tmux("list-panes", "-s", "-F", "#{window_panes}"), "1")
 
+    def test_controller_cycle_windows(self):
+        self.preview("controller")
+        self.tmux("new-window", "-d", "-n", "second")
+        self.tmux("new-window", "-d", "-n", "third")
+        for index in ("2", "3", "1"):
+            os.write(self.fd, b"\x01\t")
+            self.wait(lambda index=index: self.tmux("list-clients", "-F", "#{window_index}") == index)
+
     def test_controller_classic(self):
         self.cmd("git", "-C", str(self.repo), "remote", "add", "origin", str(self.repo))
         editor = self.home / "bin/nvim"
