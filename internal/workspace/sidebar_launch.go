@@ -1,8 +1,10 @@
 package workspace
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -164,6 +166,17 @@ type launch struct {
 	review, autoReview  bool
 }
 
+func setupWorktree(root, path string) (string, error) {
+	config := cmp.Or(os.Getenv("XDG_CONFIG_HOME"), filepath.Join(os.Getenv("HOME"), ".config"))
+	helper := filepath.Join(config, "fish", "functions", "__wt_setup.fish")
+	if _, err := os.Stat(helper); errors.Is(err, os.ErrNotExist) {
+		return "", nil
+	} else if err != nil {
+		return "", err
+	}
+	return command.Output("fish", "--no-config", "-c", `source "$argv[1]"; or exit 1; __wt_setup "$argv[2]" "$argv[3]"`, helper, root, path)
+}
+
 func (l launch) start(db *store.DB, client, side string) error {
 	if err := l.preset.validate(); err != nil {
 		return err
@@ -205,11 +218,18 @@ func (l launch) start(db *store.DB, client, side string) error {
 	}
 	width, height, _ := strings.Cut(size, " ")
 	args := []string{"new-window", "-d", "-t", l.node.sessionID + ":"}
+	var install string
 	if !existing {
 		var name string
 		path, name, err = prepareWith(path, l.branch, sidebarCommand)
 		if err != nil {
 			return err
+		}
+		if isController(side) && l.branch != "" {
+			install, err = setupWorktree(l.node.root, path)
+			if err != nil {
+				return fmt.Errorf("created %s but setup failed: %w", path, err)
+			}
 		}
 		args = []string{"new-session", "-d", "-s", name, "-x", width, "-y", height}
 	}
@@ -239,15 +259,18 @@ func (l launch) start(db *store.DB, client, side string) error {
 			assignment = "review:" + l.node.note.ID
 		}
 	}
-	first, err := l.preset.openPanes(args, exe, path, prompt, assignment)
+	first, err := l.preset.openPanes(args, exe, path, prompt, assignment, install)
 	if err != nil || prompt != "" {
 		return err
 	}
 	return visitPane(client, side, first)
 }
 
-func (p preset) openPanes(args []string, exe, path, prompt, assignment string) (string, error) {
+func (p preset) openPanes(args []string, exe, path, prompt, assignment, install string) (string, error) {
 	var first, session string
+	if install != "" && !slices.ContainsFunc(p.Windows, func(w presetWindow) bool { return slices.Contains(w.Apps, "shell") }) {
+		p.Windows = append(slices.Clone(p.Windows), presetWindow{"Setup", "tiled", []string{"shell"}})
+	}
 	for index, window := range p.Windows {
 		if index > 0 {
 			args = []string{"new-window", "-d", "-t", session + ":"}
@@ -271,6 +294,12 @@ func (p preset) openPanes(args []string, exe, path, prompt, assignment string) (
 				args = append(args, "-e", "JMUX_STATE_DIR="+v)
 			}
 			switch app {
+			case "shell":
+				if install != "" {
+					args = append(args, "-e", "JMUX_INSTALL="+install, "fish", "-C",
+						`set -l cmd "$JMUX_INSTALL"; set -e JMUX_INSTALL; "$JMUX_SIDEBAR_BIN" check --timeout 600 -- fish -c "$cmd"`)
+					install = ""
+				}
 			case "nvim":
 				args = append(args, "exec nvim")
 			case "claude", "codex":

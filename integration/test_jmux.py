@@ -4,6 +4,7 @@ import json
 import os
 import pty
 import select
+import shutil
 import sqlite3
 import statistics
 import struct
@@ -906,6 +907,27 @@ esac
         self.wait(lambda: self.tmux("list-sessions", "-F", "#{session_name}") == "feature")
         self.assertEqual(self.tmux("list-clients", "-F", "#{session_name}"), "feature")
         self.assertEqual(dirty.read_text(), "keep")
+
+    @unittest.skipUnless(shutil.which("fish"), "Fish worktree integration")
+    def test_controller_setup(self):
+        self.cmd("git", "-C", str(self.repo), "remote", "add", "origin", str(self.repo))
+        (self.repo / ".env").write_text("sample")
+        helper = self.home / ".config/fish/functions/__wt_setup.fish"
+        helper.parent.mkdir(parents=True)
+        helper.write_text("""function __wt_setup
+    ln -s "$argv[1]/.env" "$argv[2]/.env"; or return 1
+    echo 'echo installed >> installed'
+end
+""")
+        self.preview("controller")
+        self.popup_text("Pinned repositories", b"\x01n")
+        self.popup_text("New branch", b"\r\rj\r")
+        os.write(self.fd, b"feat/setup\r")
+        tree = self.home / "dev/wt/api/feat-setup"
+        self.wait(lambda: (tree / "installed").exists())
+        self.assertEqual((tree / ".env").resolve(), self.repo / ".env")
+        self.assertEqual((tree / "installed").read_text(), "installed\n")
+        self.assertEqual(self.tmux("list-panes", "-s", "-F", "#{window_panes}"), "1")
 
     def test_controller_classic(self):
         self.cmd("git", "-C", str(self.repo), "remote", "add", "origin", str(self.repo))
