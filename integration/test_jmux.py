@@ -892,6 +892,7 @@ print('{"findings":[]}')"""
         opener = self.home / "bin/open"
         opener.write_text("""#!/bin/sh
 printf '%s\\n' "$@" >> "$HOME/ghostty-args"
+sleep 0.2
 touch "$HOME/opened"
 """)
         opener.chmod(0o755)
@@ -901,8 +902,9 @@ echo "$@" >> "$HOME/manager"
 case "$*" in
     "list-windows --monitor all --app-bundle-id com.mitchellh.ghostty "*)
         if [ -f "$HOME/opened" ]; then
-            echo "102 $(sed -n 's/^--title=//p' "$HOME/ghostty-args")"
+            echo "102 $(sed -n 's/^--title=//p' "$HOME/ghostty-args" | tail -1)"
         fi ;;
+    "close --window-id 102") rm "$HOME/opened" ;;
     "list-windows --focused "*) echo '101 com.mitchellh.ghostty' ;;
     "list-windows --workspace focused "*) printf '101\\n102\\n' ;;
 esac
@@ -915,12 +917,17 @@ esac
         client = self.tmux("list-clients", "-F", "#{client_pid}")
         args = (self.home / "ghostty-args").read_text().splitlines()
         self.assertIn(f"HOME={self.home}", args)
+        self.assertIn("--confirm-close-surface=false", args)
         self.assertIn(f"XDG_STATE_HOME={self.home}/.local/state", args)
         self.assertTrue(any(value.startswith("PATH=") and str(self.home / "bin") in value for value in args))
         self.assertEqual(args[-3:], ["--sidebar", client, "101"])
         os.write(self.fd, b"\x01f")
-        self.wait(lambda: "focus --window-id 102" in log.read_text())
+        self.wait(lambda: not (self.home / "opened").exists())
         self.assertEqual((self.home / "ghostty-args").read_text().splitlines(), args)
+        # Press again before Ghostty has registered the new sidebar.
+        os.write(self.fd, b"\x01f\x01f")
+        self.wait(lambda: log.read_text().count("close --window-id 102") == 2)
+        self.assertEqual((self.home / "ghostty-args").read_text().splitlines(), args * 2)
         self.assertEqual(self.tmux("list-panes", "-a", "-F", "#{pane_id}"), "%0")
 
     def test_controller_switch_sessions(self):
@@ -1065,7 +1072,7 @@ end
 
         controller_text(b"home")
         self.assertEqual(self.tmux("list-panes", "-a", "-F", "#{pane_id}"), "%0")
-        os.write(fd, b"\x01f")
+        os.write(fd, b"\t")
         focus = self.home / "focus"
         self.wait(focus.exists)
         self.assertEqual(focus.read_text().strip(), "focus --window-id 101")
@@ -1101,7 +1108,7 @@ end
         self.wait(lambda: self.tmux("list-clients", "-F", "#{pane_id}") == second[0])
         self.wait(lambda: len(focus.read_text().splitlines()) == 4)
         controller_text(b"Claude")
-        os.write(fd, b"q")
+        os.write(fd, b"\x01f")
         controller_text(b"\x1b[?1049l")
         def exited():
             if select.select([fd], [], [], 0.05)[0]:

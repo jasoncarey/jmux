@@ -300,7 +300,7 @@ func (m *sideModel) key(k tea.KeyPressMsg) tea.Cmd {
 	key := k.String()
 	if isController(m.pane) && !m.popup && m.mode == "" {
 		if m.prefix && key == "f" {
-			key = "tab"
+			key = "q"
 		}
 		m.prefix = key == "ctrl+a"
 	}

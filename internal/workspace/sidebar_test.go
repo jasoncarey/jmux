@@ -144,12 +144,13 @@ func TestControllerEditWindows(t *testing.T) {
 	}
 }
 
-func TestControllerFocusKey(t *testing.T) {
+func TestControllerToggleKey(t *testing.T) {
 	m := sampleSidebar()
 	m.pane = "client:42"
 	m.key(tea.KeyPressMsg{Code: 'a', Mod: tea.ModCtrl})
-	if m.key(tea.KeyPressMsg{Code: 'f', Text: "f"}) == nil {
-		t.Fatal("expected Ctrl-a f to return to the workspace")
+	cmd := m.key(tea.KeyPressMsg{Code: 'f', Text: "f"})
+	if _, ok := cmd().(tea.QuitMsg); !ok {
+		t.Fatal("expected Ctrl-a f to close the controller")
 	}
 }
 

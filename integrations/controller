@@ -14,7 +14,7 @@ fi
 
 # The workspace and controller are separate terminals. Only the workspace attaches.
 case "${1:-}" in
-    --sidebar|--focus)
+    --sidebar|--focus|--toggle)
         client=${2:-$(tmux -S "$socket" list-clients -F '#{client_pid}')}
         case "$client" in
             ''|*[!0-9]*) echo "Specify one workspace client PID." >&2; exit 1 ;;
@@ -42,7 +42,7 @@ case "${1:-}" in
             source-file "$base/controller.conf" \; \
             run-shell -b 'if [ "$JMUX_TERMINAL" = ghostty ]; then "$JMUX_INTEGRATIONS/controller" --focus "#{client_pid}" startup; fi'
         ;;
-    *) echo 'usage: controller [--sidebar|--focus [client-pid]]' >&2; exit 1 ;;
+    *) echo 'usage: controller [--sidebar|--focus|--toggle [client-pid]]' >&2; exit 1 ;;
 esac
 
 if [ "$1" = --sidebar ]; then
@@ -53,14 +53,28 @@ if [ "$1" = --sidebar ]; then
     exec "$JMUX_SIDEBAR_BIN" __controller "$client"
 fi
 
+# Ghostty launches asynchronously. Serialize lookup and launch until AeroSpace sees the window.
+lock="jmux-controller-$client"
+tmux -S "$socket" wait-for -L "$lock"
+trap 'tmux -S "$socket" wait-for -U "$lock"' EXIT
 title="jmux controller $client"
 controller_window() {
-    aerospace list-windows --monitor all --app-bundle-id com.mitchellh.ghostty \
-        --format '%{window-id} %{window-title}' | awk -v title="$title" '$0 == $1 " " title { print $1; exit }'
+    windows=$(aerospace list-windows --monitor all --app-bundle-id com.mitchellh.ghostty \
+        --format '%{window-id} %{window-title}') || return 1
+    printf '%s\n' "$windows" | awk -v title="$title" '$0 == $1 " " title { print $1; exit }'
 }
 window=$(controller_window)
 if [ -n "$window" ]; then
-    exec aerospace focus --window-id "$window"
+    if [ "$1" = --toggle ]; then
+        aerospace close --window-id "$window"
+        for _ in $(seq 1 20); do
+            [ "$(controller_window)" != "$window" ] && break
+            sleep 0.1
+        done
+    else
+        aerospace focus --window-id "$window"
+    fi
+    exit 0
 fi
 work=$(aerospace list-windows --focused --format '%{window-id} %{app-bundle-id}' |
     awk '$2 == "com.mitchellh.ghostty" {print $1}')
@@ -72,7 +86,7 @@ unset TMUX TMUX_PANE
 open -na Ghostty --env "HOME=$HOME" --env "PATH=$PATH" \
     --env "XDG_STATE_HOME=${XDG_STATE_HOME:-$HOME/.local/state}" \
     --env "JMUX_PINS=${JMUX_PINS:-}" --env "JMUX_PROVIDER=${JMUX_PROVIDER:-claude}" \
-    --args --title="$title" --window-save-state=never \
+    --args --title="$title" --window-save-state=never --confirm-close-surface=false \
     --window-width=36 --window-height=48 --quit-after-last-window-closed=true \
     -e "$base/controller" --sidebar "$client" "$work"
 for _ in $(seq 1 50); do
