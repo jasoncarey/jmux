@@ -87,7 +87,7 @@ open -na Ghostty --env "HOME=$HOME" --env "PATH=$PATH" \
     --env "XDG_STATE_HOME=${XDG_STATE_HOME:-$HOME/.local/state}" \
     --env "JMUX_PINS=${JMUX_PINS:-}" --env "JMUX_PROVIDER=${JMUX_PROVIDER:-claude}" \
     --args --title="$title" --window-save-state=never --confirm-close-surface=false \
-    --window-width=36 --window-height=48 --quit-after-last-window-closed=true \
+    --window-width=36 --window-height=48 --window-padding-x=12,0 --quit-after-last-window-closed=true \
     -e "$base/controller" --sidebar "$client" "$work"
 for _ in $(seq 1 50); do
     sleep 0.1
@@ -97,7 +97,7 @@ for _ in $(seq 1 50); do
         ids=$(aerospace list-windows --workspace focused --format '%{window-id}')
         if [ "$(printf '%s\n' "$ids" | sort)" = "$(printf '%s\n' "$work" "$window" | sort)" ]; then
             aerospace move --window-id "$window" --boundaries workspace left || :
-            aerospace resize --window-id "$window" width "${JMUX_CONTROLLER_WIDTH:-332}"
+            aerospace resize --window-id "$window" width "${JMUX_CONTROLLER_WIDTH:-320}"
         fi
         if [ "${3:-}" = startup ] && [ "$(aerospace list-windows --focused --format '%{window-id}')" = "$window" ]; then
             aerospace focus --window-id "$work"
