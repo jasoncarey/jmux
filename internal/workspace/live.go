@@ -63,7 +63,7 @@ func (o *overview) agentPanel(w, h int, e entry) agentPanel {
 				rows = append(rows, paint(w, purple, base, "  H  Preview feedback"))
 			}
 			agent = providerName(r.Provider) + "  /  " + label
-			state = r.State
+			state = r.StateLabel()
 			color = stateColor(r.State)
 			continue
 		}

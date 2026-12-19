@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"regexp"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -118,6 +119,9 @@ func Launch(db *store.DB, args []string) (err error) {
 		}
 		if provider == "claude" {
 			args = append([]string{provider, "--settings", HookConfig(provider)}, args[1:]...)
+		} else if !slices.Contains(args, "--no-daemon") {
+			// A shared Codex server can run hooks with another pane's environment.
+			args = append([]string{provider, "--no-daemon"}, args[1:]...)
 		}
 	}
 	diagnostic.Record("provider.launch", time.Time{}, nil, "provider", provider)

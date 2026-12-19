@@ -244,7 +244,7 @@ func (n sideNode) appendPane(nodes []sideNode, id string, p attention.Pane) []si
 	agent, checkState := n.paneRuns(id)
 	if agent.Provider != "" {
 		child.mark, child.color = "✳", stateColor(agent.State)
-		child.label, child.detail = providerName(agent.Provider), agentLabel(agent.State)
+		child.label, child.detail = providerName(agent.Provider), agentLabel(agent.StateLabel())
 		if agent.State == "idle" || agent.State == "unconfirmed" {
 			child.color = map[string]shade{"claude": gold, "codex": cyan}[agent.Provider]
 		}

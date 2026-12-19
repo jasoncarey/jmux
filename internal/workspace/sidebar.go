@@ -31,7 +31,7 @@ type sideModel struct {
 	target                          sideNode
 	branch, instruction             string
 	autoReview                      bool
-	popup, launchOnStart            bool
+	popup, modal, launchOnStart     bool
 	prefix                          bool
 	completed                       string
 	refreshing, again, busy, follow bool
@@ -42,25 +42,31 @@ func Sidebar(db *store.DB, origin string, launch bool) error {
 	if pane == "" {
 		return errors.New("sidebar requires a tmux pane")
 	}
-	return runSidebar(db, origin, pane, launch)
+	return runSidebar(db, origin, pane, launch, false)
 }
 
 func Controller(db *store.DB, origin string, args []string) error {
-	if len(args) != 1 && (len(args) != 2 || args[1] != "--new") {
-		return errors.New("expected workspace client PID and optional --new")
+	if len(args) == 0 {
+		return errors.New("expected workspace client PID")
 	}
 	side := "client:" + args[0]
-	if _, _, err := sidebarTarget(side); err != nil {
-		return err
+	args = args[1:]
+	modal := len(args) > 0 && args[0] == "--modal"
+	if modal {
+		args = args[1:]
 	}
-	if len(args) == 2 {
+	launch := len(args) == 1 && args[0] == "--new"
+	if len(args) > 0 && !launch {
+		return errors.New("expected workspace client PID [--modal] [--new]")
+	}
+	if launch && !modal {
 		var result popupResult
 		return result.open(side, "pins", "", cmp.Or(os.Getenv("JMUX_PROVIDER"), "claude"), 0, db.Root)
 	}
-	return runSidebar(db, origin, side, false)
+	return runSidebar(db, origin, side, launch, modal)
 }
 
-func runSidebar(db *store.DB, origin, pane string, launch bool) error {
+func runSidebar(db *store.DB, origin, pane string, launch, modal bool) error {
 	m := &sideModel{db: db, origin: origin, pane: pane, agent: cmp.Or(os.Getenv("JMUX_PROVIDER"), "claude"), width: sideWidth, height: 24, fold: map[string]bool{}}
 	if !provider.Supported(m.agent) {
 		return errors.New("JMUX_PROVIDER must be claude or codex")
@@ -70,8 +76,19 @@ func runSidebar(db *store.DB, origin, pane string, launch bool) error {
 	if err != nil {
 		return err
 	}
-	m.launchOnStart = launch
-	if !isController(pane) {
+	m.launchOnStart, m.modal = launch, modal
+	if modal {
+		// A pasted path can arrive before the first asynchronous session refresh.
+		m.data = loadSide(db, origin, pane, sideData{})
+		if m.data.err != nil {
+			return m.data.err
+		}
+		m.filter("")
+		if launch {
+			m.popup = true
+			m.beginDialog("pins")
+		}
+	} else if !isController(pane) {
 		if err = tmux.Run("set-option", "-p", "-t", pane, "@jmux_sidebar", "1"); err != nil {
 			return err
 		}
@@ -81,7 +98,7 @@ func runSidebar(db *store.DB, origin, pane string, launch bool) error {
 }
 
 func (m *sideModel) Init() tea.Cmd {
-	if m.popup {
+	if m.popup || m.modal {
 		return sideTimer()
 	}
 	if m.launchOnStart {
@@ -174,9 +191,13 @@ func (m *sideModel) update(msg tea.Msg) tea.Cmd {
 			m.completed, m.mode = k.action, ""
 			return tea.Quit
 		}
+		m.mode = ""
 		if k.err != nil {
 			m.message = k.err.Error()
 		} else if k.action == "new" || k.action == "launch" || k.action == "visit" {
+			if m.modal {
+				return tea.Quit
+			}
 			m.query = ""
 			m.follow = true
 		}
@@ -205,7 +226,7 @@ func (m *sideModel) update(msg tea.Msg) tea.Cmd {
 			}
 			return nil
 		}
-		if m.popup && !m.busy && !m.inMenu() && !m.typing() {
+		if m.inDialog() && !m.busy && !m.inMenu() && !m.typing() {
 			if k.Button == tea.MouseWheelUp {
 				return m.panelKey("up")
 			}
@@ -237,7 +258,7 @@ func (m *sideModel) update(msg tea.Msg) tea.Cmd {
 		if m.busy || k.Button != tea.MouseLeft || (m.mode != "" && !m.inMenu()) {
 			break
 		}
-		if k.Y == m.height-4 && k.X >= 2 && k.X < 2+len(m.agentToggle()) {
+		if k.Y == m.agentToggleRow() && k.X >= 2 && k.X < 2+len(m.agentToggle()) {
 			return m.menuKey("a")
 		}
 		lines := m.visibleRows()
@@ -261,7 +282,7 @@ func (m *sideModel) update(msg tea.Msg) tea.Cmd {
 
 func (m *sideModel) typing() bool {
 	switch m.mode {
-	case "search", "name", "branch", "task branch", "instruction", "close", "remove", "rename":
+	case "search", "path", "name", "branch", "task branch", "instruction", "close", "remove", "rename":
 		return true
 	}
 	return false
@@ -317,10 +338,7 @@ func (m *sideModel) key(k tea.KeyPressMsg) tea.Cmd {
 		if !m.popup {
 			return m.dialog("pins")
 		}
-		m.menu = sessionMenu{}
-		m.caret = 0
-		m.input, m.query, m.scroll = "", "", 0
-		m.menuPage("pins", "")
+		m.beginDialog("pins")
 		return m.refresh(true)
 	}
 	if m.inMenu() {
@@ -406,6 +424,8 @@ func (m *sideModel) key(k tea.KeyPressMsg) tea.Cmd {
 		m.choice = (m.choice + 1) % len(m.presets)
 	case "e":
 		return m.dialog("setup")
+	case "o":
+		return m.dialog("path")
 	case "enter":
 		return m.open()
 	default:
@@ -533,6 +553,9 @@ func (m *sideModel) submit() tea.Cmd {
 			return nil
 		}
 	}
+	if m.mode == "path" {
+		return m.openPath(val)
+	}
 	m.input = ""
 	if m.mode == "search" {
 		m.mode = ""
@@ -579,6 +602,9 @@ func (m *sideModel) submit() tea.Cmd {
 }
 
 func (m *sideModel) run(action string) tea.Cmd {
+	if m.modal && action == "back" {
+		return tea.Quit
+	}
 	n, side, db := m.target, m.pane, m.db
 	l := launch{node: n, preset: m.presets[m.choice]}
 	if action == "new" || action == "send" {
@@ -596,7 +622,7 @@ func (m *sideModel) run(action string) tea.Cmd {
 	}
 	name := m.input
 	m.mode, m.input, m.busy = "", "", true
-	if m.popup {
+	if m.popup || m.modal {
 		m.mode = "working"
 	}
 	m.message = "Working…"

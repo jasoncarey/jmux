@@ -1,14 +1,23 @@
 #!/bin/sh
 set -eu
 base=$(CDPATH='' cd "$(dirname "$0")" && pwd)
+kind=controller
+if [ "${0##*/}" = modal ]; then
+    kind=modal
+fi
 export JMUX_INTEGRATIONS="$base"
-export JMUX_SIDEBAR_BIN="${base%/*}/bin/controller/jmux"
-export JMUX_STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/jmux-controller"
+export JMUX_SIDEBAR_BIN="${base%/*}/bin/$kind/jmux"
+export JMUX_STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/jmux-$kind"
 export PATH="$(dirname "$JMUX_SIDEBAR_BIN"):$PATH"
-socket="$JMUX_STATE_DIR/controller.sock"
+socket="$JMUX_STATE_DIR/$kind.sock"
 
 if [ ! -x "$JMUX_SIDEBAR_BIN" ]; then
-    echo 'Run make controller in the jmux checkout first.' >&2
+    echo "Run make $kind in the jmux checkout first." >&2
+    exit 1
+fi
+
+if [ "$kind" = modal ] && [ "$#" -ne 0 ]; then
+    echo 'usage: modal' >&2
     exit 1
 fi
 
@@ -22,25 +31,27 @@ case "${1:-}" in
         ;;
     '')
         if [ -n "${TMUX:-}" ]; then
-            echo 'Start the controller experiment outside tmux.' >&2
+            echo "Start the $kind experiment outside tmux." >&2
             exit 1
         fi
         unset JMUX_WORKTREE JMUX_CLIENT JMUX_RUN FLEET_RUN JMUX_PREVIEW_BIN
+        unset JMUX_WORK_WINDOW
         export JMUX_TERMINAL="${TERM_PROGRAM:-}"
         mkdir -p -m 700 "$JMUX_STATE_DIR"
         set -- new-session -A -s home -c "$PWD"
         if tmux -S "$socket" has-session 2>/dev/null; then
             set -- attach-session
         elif [ -s "$JMUX_STATE_DIR/layout.json" ]; then
-            target=$("$JMUX_SIDEBAR_BIN" __restore)
+            target=$("$JMUX_SIDEBAR_BIN" __restore "$kind")
             if [ -n "$target" ]; then
                 set -- attach-session -t "$target"
             fi
         fi
-        exec tmux -S "$socket" -f "$base/controller.conf" \
-            "$@" \; \
-            source-file "$base/controller.conf" \; \
-            run-shell -b 'if [ "$JMUX_TERMINAL" = ghostty ]; then "$JMUX_INTEGRATIONS/controller" --focus "#{client_pid}" startup; fi'
+        set -- "$@" \; source-file "$base/$kind.conf"
+        if [ "$kind" = controller ]; then
+            set -- "$@" \; run-shell -b 'if [ "$JMUX_TERMINAL" = ghostty ]; then "$JMUX_INTEGRATIONS/controller" --focus "#{client_pid}" startup; fi'
+        fi
+        exec tmux -S "$socket" -f "$base/$kind.conf" "$@"
         ;;
     *) echo 'usage: controller [--sidebar|--focus|--toggle [client-pid]]' >&2; exit 1 ;;
 esac

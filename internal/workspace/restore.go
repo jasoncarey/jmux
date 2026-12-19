@@ -113,7 +113,11 @@ func (p savedPane) command() []string {
 	return []string{"/bin/sh", "-c", `"$JMUX_SIDEBAR_BIN" run --resume-id "$1" "$2"; exec "$SHELL"`, "jmux", p.Conversation, p.App}
 }
 
-func RestoreController() (string, error) {
+func RestoreController(args []string) (string, error) {
+	kind := "controller"
+	if len(args) == 1 && args[0] == "modal" {
+		kind = "modal"
+	}
 	root := os.Getenv("JMUX_STATE_DIR")
 	if root == "" || os.Getenv("TMUX") != "" {
 		return "", errors.New("restore requires a fresh controller server")
@@ -126,7 +130,7 @@ func RestoreController() (string, error) {
 	if err := json.Unmarshal(body, &sessions); err != nil {
 		return "", err
 	}
-	flags := []string{"-S", filepath.Join(root, "controller.sock"), "-f", filepath.Join(os.Getenv("JMUX_INTEGRATIONS"), "controller.conf")}
+	flags := []string{"-S", filepath.Join(root, kind+".sock"), "-f", filepath.Join(os.Getenv("JMUX_INTEGRATIONS"), kind+".conf")}
 	var target string
 	for _, session := range sessions {
 		if stat, err := os.Stat(session.Path); err != nil || !stat.IsDir() {

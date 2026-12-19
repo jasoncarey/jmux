@@ -56,6 +56,18 @@ func (r Run) Compare(other Run) int {
 	return cmp.Or(cmp.Compare(r.rank(), other.rank()), cmp.Compare(r.stamp(), other.stamp()))
 }
 
+// WaitingForFirstHook accounts for Codex opening its composer before sending SessionStart.
+func (r Run) WaitingForFirstHook() bool {
+	return r.Provider == "codex" && r.State == "unconfirmed" && r.Conversation == ""
+}
+
+func (r Run) StateLabel() string {
+	if r.WaitingForFirstHook() {
+		return "no hook yet"
+	}
+	return r.State
+}
+
 func (r Run) Detail() string {
 	name := r.Provider
 	switch name {
@@ -64,7 +76,7 @@ func (r Run) Detail() string {
 	case "codex":
 		name = "Codex"
 	}
-	return name + " " + r.State
+	return name + " " + r.StateLabel()
 }
 
 type Snapshot struct {

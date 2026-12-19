@@ -232,7 +232,7 @@ func TestSessionMenu(t *testing.T) {
 		t.Fatal(m.menu.rows)
 	}
 	m.menuKey("enter")
-	if m.menu.current().label != "Classic" || m.menu.current().detail != "2 windows" {
+	if m.menu.current().label != "Classic" || m.menu.current().detail != "3 windows" {
 		t.Fatal(m.menu.current())
 	}
 	m.menuKey("esc")
@@ -468,21 +468,21 @@ func TestClassicAgentToggle(t *testing.T) {
 	m.menu.newTree = true
 	m.menuPage("presets", "")
 	m.menuKey("a")
-	if m.menu.current().path != "Neovim / Codex · Shell" {
+	if m.menu.current().path != "Neovim / Codex · Claude / Shell" {
 		t.Fatal(m.menu.current())
 	}
 	m.menuKey("enter")
-	if m.mode != "branch" || !strings.Contains(ansi.Strip(m.View().Content), "Neovim / Codex · Shell") {
+	if m.mode != "branch" || !strings.Contains(ansi.Strip(m.View().Content), "Neovim / Codex · Claude / Shell") {
 		t.Fatal(m.View().Content)
 	}
 	m.key(tea.KeyPressMsg{Code: tea.KeyEsc})
 	m.Update(tea.MouseClickMsg{X: 7, Y: m.height - 4, Button: tea.MouseLeft})
-	if m.menu.current().path != "Neovim / Claude · Shell" {
+	if m.menu.current().path != "Neovim / Claude · Codex / Shell" {
 		t.Fatal(m.menu.current())
 	}
 	m.menuKey("j")
 	m.menuKey("a")
-	if m.agent != "claude" || strings.Contains(ansi.Strip(m.View().Content), "Use Codex") {
+	if m.agent != "claude" || strings.Contains(ansi.Strip(m.View().Content), "Codex first") {
 		t.Fatal("Shell should have no agent toggle")
 	}
 }
@@ -497,7 +497,7 @@ func TestPopupPresetsAndInputs(t *testing.T) {
 	if m.mode != "presets" || strings.Contains(screen, "Bug fix") {
 		t.Fatal("bug fix still available as a preset")
 	}
-	for _, want := range []string{"Neovim / Claude · Shell", "a  Use Codex", "Neovim · Shell", "Claude · Codex", "Session preset"} {
+	for _, want := range []string{"Neovim / Claude · Codex / Shell", "a  Codex first", "Neovim · Shell", "Claude · Codex", "Session preset"} {
 		if !strings.Contains(screen, want) {
 			t.Fatalf("missing %q\n%s", want, screen)
 		}
@@ -517,5 +517,56 @@ func TestPopupPresetsAndInputs(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+func TestCompactModal(t *testing.T) {
+	m := sampleSidebar()
+	m.modal, m.width, m.height, m.agent = true, 54, 13, "claude"
+	check := func(want ...string) {
+		t.Helper()
+		screen := ansi.Strip(m.View().Content)
+		lines := strings.Split(screen, "\n")
+		if len(lines) != m.height {
+			t.Fatal(screen)
+		}
+		for _, line := range lines {
+			if ansi.StringWidth(line) != m.width {
+				t.Fatal(line)
+			}
+		}
+		for _, text := range want {
+			if !strings.Contains(screen, text) {
+				t.Fatalf("missing %q\n%s", text, screen)
+			}
+		}
+	}
+	check("jmux", "studio", "Claude", "approval", "API-42", "Classic", "o Path", "q Hide")
+	m.beginDialog("pins")
+	m.menuPage("presets", "")
+	check("Classic", "Neovim / Claude · Codex / Shell", "Studio", "Codex first")
+	if strings.Contains(m.View().Content, "…") {
+		t.Fatal("built-in presets should fit without truncation")
+	}
+	m.Update(tea.MouseClickMsg{X: 7, Y: m.height - 3, Button: tea.MouseLeft})
+	check("Claude first")
+	m.beginDialog("path")
+	check("Repository path", "current directory")
+}
+
+func TestCodexWaitsForFirstTurn(t *testing.T) {
+	m := sampleSidebar()
+	run := attention.Run{Pane: "%2", Provider: "codex", State: "unconfirmed"}
+	n := sideNode{runs: []attention.Run{run}}
+	m.rows = n.appendPane(nil, run.Pane, attention.Pane{})
+	m.index = 0
+	screen := ansi.Strip(m.View().Content)
+	if !strings.Contains(screen, "no hook yet") || !strings.Contains(screen, "/hooks") || run.Pending() {
+		t.Fatal(screen)
+	}
+	n.runs[0].State = "working"
+	m.rows = n.appendPane(nil, run.Pane, attention.Pane{})
+	if screen = ansi.Strip(m.View().Content); !strings.Contains(screen, "working") || strings.Contains(screen, "/hooks") {
+		t.Fatal(screen)
 	}
 }

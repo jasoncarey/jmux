@@ -71,7 +71,8 @@ func standardPresets(agent string) []preset {
 	return []preset{
 		{"Classic", []presetWindow{
 			{"Editor", "tiled", []string{"nvim"}},
-			{providerName(agent), "wide-left", []string{agent, "shell"}},
+			{"Agents", "even-horizontal", []string{agent, otherAgent(agent)}},
+			{"Shell", "tiled", []string{"shell"}},
 		}},
 		simplePreset("Shell", "tiled", "shell"),
 		simplePreset("Code", "even-vertical", "nvim", "shell"),

@@ -3,11 +3,13 @@ package workspace
 import (
 	"cmp"
 	"fmt"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/jasoncarey/jmux/internal/command"
 )
 
 func (p preset) appNames() string {
@@ -44,10 +46,19 @@ func (m *sideModel) inMenu() bool {
 	return m.mode == "pins" || m.mode == "worktrees" || m.mode == "presets"
 }
 
+func (m *sideModel) agentToggleRow() int {
+	if m.modal {
+		return m.height - 3
+	}
+	return m.height - 4
+}
+
 func (m *sideModel) agentToggle() string {
 	if m.mode == "presets" {
 		switch m.menu.current().key {
-		case "preset:Classic", "preset:Agent":
+		case "preset:Classic":
+			return "a  " + providerName(otherAgent(m.agent)) + " first"
+		case "preset:Agent":
 			return "a  Use " + providerName(otherAgent(m.agent))
 		}
 	}
@@ -149,6 +160,31 @@ func (n sideNode) removableWorktree() bool {
 	return n.key != "new" && n.linked()
 }
 
+func (m *sideModel) openPath(path string) tea.Cmd {
+	if strings.HasPrefix(path, "~/") {
+		path = filepath.Join(os.Getenv("HOME"), path[2:])
+	} else if !filepath.IsAbs(path) {
+		path = filepath.Join(m.origin, path)
+	}
+	root, err := command.Output("git", "-C", path, "rev-parse", "--show-toplevel")
+	if err != nil || root == "" {
+		m.message = "Enter a Git worktree path"
+		return nil
+	}
+	root = canonical(root)
+	for _, n := range m.data.nodes {
+		if n.sessionRow() && n.path == root {
+			m.target = n
+			return m.run("visit")
+		}
+	}
+	m.target = sideNode{key: "path", path: root}
+	m.input = ""
+	m.menu.newTree = false
+	m.menuPage("presets", "")
+	return nil
+}
+
 func (m *sideModel) menuKey(key string) tea.Cmd {
 	s := &m.menu
 	n := s.current()
@@ -160,12 +196,20 @@ func (m *sideModel) menuKey(key string) tea.Cmd {
 		case "worktrees":
 			m.menuPage("pins", "pin:"+s.repo.root)
 		case "presets":
+			if m.target.key == "path" {
+				m.mode, m.input = "path", m.target.path
+				return nil
+			}
 			m.menuPage("worktrees", m.target.key)
 		}
 	case "j", "down", "tab":
 		s.index = min(s.index+1, max(0, len(s.rows)-1))
 	case "k", "up", "shift+tab":
 		s.index = max(0, s.index-1)
+	case "o":
+		if m.mode == "pins" {
+			m.mode = "path"
+		}
 	case "ctrl+g":
 		return m.refresh(true)
 	case "a":
@@ -216,7 +260,10 @@ func (m *sideModel) menuRow(i int) string {
 	w := m.width - 2*inset
 	bw := min(len(n.detail)+2, w/3+1)
 	text := paint(w-bw-6, fg, bg, n.label)
-	if m.mode == "presets" && w >= 50 {
+	if m.mode == "presets" && m.modal && w >= 50 {
+		bw = 0
+		text = paint(11, fg, bg, n.label) + paint(w-17, ink, bg, n.path)
+	} else if m.mode == "presets" && w >= 50 {
 		bw = 15
 		text = paint(15, fg, bg, n.label) + paint(w-bw-21, ink, bg, n.path)
 	}

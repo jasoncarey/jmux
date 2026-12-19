@@ -18,7 +18,10 @@ func (m *sideModel) inset() int {
 }
 
 func (m *sideModel) bodyTop() int {
-	if m.popup {
+	if m.modal {
+		return 2
+	}
+	if m.inDialog() {
 		return 3
 	}
 	if m.height >= 22 {
@@ -28,6 +31,9 @@ func (m *sideModel) bodyTop() int {
 }
 
 func (m *sideModel) body() int {
+	if m.modal {
+		return max(1, m.height-m.bodyTop()-4)
+	}
 	return max(1, m.height-m.bodyTop()-6)
 }
 
@@ -51,7 +57,12 @@ func (m *sideModel) visibleRows() []int {
 		}
 		lines = append(lines, i)
 	}
-	start := min(max(0, cursor-h/2), max(0, len(lines)-h))
+	above := h / 2
+	if m.modal && tree && m.current().sessionRow() {
+		// Leave room for the selected session's windows and panes.
+		above = 1
+	}
+	start := min(max(0, cursor-above), max(0, len(lines)-h))
 	if start > 0 && lines[start] < 0 && cursor < start+h-1 {
 		start--
 	}
@@ -128,6 +139,8 @@ func (m *sideModel) panel() []string {
 		return []string{m.message}
 	case "working":
 		return []string{"Working…"}
+	case "path":
+		return []string{"Open a Git worktree without pinning it.", "", "Enter a path or use . for the current directory."}
 	case "rename":
 		return []string{m.target.session, "", m.target.path}
 	case "task branch":
@@ -139,7 +152,7 @@ func (m *sideModel) panel() []string {
 			"Navigate", "", "  j k   Move up or down", "  h l   Fold or expand",
 			"  /     Find · Enter opens", "  Tab   Return to tmux", "  ^G    Refresh Git", "  q     Hide sidebar",
 			"", "Launch", "", "  p     Cycle setups", "  e     Edit and save setup",
-			"  w     New window or session", "  n     Launch from pins", "  t     Delegate a task",
+			"  w     New window or session", "  n     Launch from pins", "  o     Open a repository path", "  t     Delegate a task",
 			"  a     Agent · " + providerName(m.agent), "  r     Review · " + providerName(otherAgent(m.agent)),
 			"", "Manage", "", "  ^R    Rename session", "  x     Close session", "  d     Remove worktree",
 		}
@@ -181,12 +194,14 @@ func (m *sideModel) footer() (string, string, string) {
 		return "", "", ""
 	case "error":
 		return "Esc  Close", "", ""
+	case "path":
+		return "Repository path", "Enter  Open    Esc  Back", m.origin
 	case "pins":
 		if len(m.menu.rows) == 0 {
 			home, _ := os.UserHomeDir()
-			return "Add a Git repository to pins", "^G  Refresh    Esc  Cancel", pinsLocation(home)
+			return "o  Open path", "^G  Refresh    Esc  Cancel", pinsLocation(home)
 		}
-		return "Enter  Choose repository", "↑ ↓  Move    Esc  Cancel", m.menu.current().root
+		return "Enter  Choose repository    o  Open path", "↑ ↓  Move    Esc  Cancel", m.menu.current().root
 	case "worktrees":
 		n := m.menu.current()
 		hint := "↑ ↓  Move    Esc  Back"
@@ -227,8 +242,17 @@ func (m *sideModel) footer() (string, string, string) {
 	}
 	n := m.current()
 	detail := n.path
+	if agent, _ := n.paneRuns(n.pane); n.mark == "✳" && agent.WaitingForFirstHook() {
+		detail = "First turn starts tracking · /hooks"
+		if m.width < 40 {
+			detail = "First turn · check /hooks"
+		}
+	}
 	if m.query != "" {
 		detail = "/ " + m.query + "   Esc clear"
+	}
+	if m.modal {
+		return "↵ Open   n New   o Path   t Task   / Find", "? Keys   q Hide", detail
 	}
 	return "↵ Open    n New    t Task", "/ Find   ? Keys   q Hide", detail
 }
@@ -286,7 +310,10 @@ func (m *sideModel) View() tea.View {
 	if w < 16 || h < 10 {
 		add(muted, " Resize sidebar")
 	} else {
-		if m.popup {
+		if m.modal && !m.inDialog() {
+			lines = append(lines, paint(10, cyan, sidebar, "  ◈  jmux")+paint(w-10, muted, sidebar, cmp.Or(m.data.summary, m.heading())))
+			add(rule, "  "+strings.Repeat("─", w-4))
+		} else if m.inDialog() {
 			add(bright, m.heading())
 			add(rule, "  "+strings.Repeat("─", w-4))
 		} else {
@@ -316,7 +343,7 @@ func (m *sideModel) View() tea.View {
 			} else {
 				add(muted, "  No pinned repositories")
 			}
-		} else if !m.inMenu() && m.popup {
+		} else if !m.inMenu() && m.inDialog() {
 			add(muted, "")
 		} else if !m.inMenu() && len(m.rows) == 0 {
 			if m.data.nodes == nil {
@@ -344,10 +371,12 @@ func (m *sideModel) View() tea.View {
 			detail = "~" + strings.TrimPrefix(detail, home)
 		}
 		add(muted, "  "+ansi.TruncateLeft(clean(detail), max(0, ansi.StringWidth(detail)-w+5), "…"))
-		if m.popup {
-			add(rule, "  "+strings.Repeat("─", w-4))
-		} else {
-			add(rule, " ╰"+strings.Repeat("─", w-4)+"╯")
+		if !m.modal {
+			if m.inDialog() {
+				add(rule, "  "+strings.Repeat("─", w-4))
+			} else {
+				add(rule, " ╰"+strings.Repeat("─", w-4)+"╯")
+			}
 		}
 		if m.typing() {
 			add(cyan, "  "+first)
@@ -356,7 +385,11 @@ func (m *sideModel) View() tea.View {
 			p := m.presets[m.choice]
 			switch m.mode {
 			case "":
-				lines = append(lines, paint(2, cyan, sidebar, "")+paint(1, selected, sidebar, "◖")+paint(w-6, cyan, selected, " p  "+p.Name+"   ·   e Edit")+paint(1, selected, sidebar, "◗")+paint(2, cyan, sidebar, ""))
+				if m.modal {
+					add(rule, "  "+strings.Repeat("─", w-4))
+				} else {
+					lines = append(lines, paint(2, cyan, sidebar, "")+paint(1, selected, sidebar, "◖")+paint(w-6, cyan, selected, " p  "+p.Name+"   ·   e Edit")+paint(1, selected, sidebar, "◗")+paint(2, cyan, sidebar, ""))
+				}
 			case "presets":
 				add(cyan, "  "+m.agentToggle())
 			case "pins", "worktrees":
@@ -374,10 +407,14 @@ func (m *sideModel) View() tea.View {
 		}
 		if m.message != "" && m.mode != "error" && !m.busy {
 			add(red, "  "+m.message)
+		} else if m.modal && m.mode == "" && w >= 32 {
+			lines = append(lines, paint(w-18, cyan, sidebar, "  p "+m.presets[m.choice].Name+"   e Edit")+paint(18, muted, sidebar, " "+last))
 		} else {
 			add(muted, "  "+last)
 		}
-		add(muted, "")
+		if !m.modal {
+			add(muted, "")
+		}
 	}
 	v := tea.NewView(strings.Join(lines[:min(h, len(lines))], "\n"))
 	v.AltScreen = true

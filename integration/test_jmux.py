@@ -49,6 +49,13 @@ import json, os, pathlib, subprocess, sys
 claude = sys.argv[1:2] == ["--settings"]
 config = sys.argv[2] if claude else (pathlib.Path.home()/".codex/hooks.json").read_text()
 args = sys.argv[3:] if claude else sys.argv[1:]
+if not claude:
+    if args[:1] == ["--no-daemon"]:
+        args = args[1:]
+    else:
+        # A shared server started outside jmux has no pane-specific hook environment.
+        os.environ.pop("JMUX_RUN", None)
+        os.environ.pop("FLEET_RUN", None)
 if args:
     (pathlib.Path.home()/("args-"+pathlib.Path(sys.argv[0]).name)).write_text(json.dumps(args))
 hooks = json.loads(config)["hooks"]
@@ -803,7 +810,9 @@ print('{"findings":[]}')"""
         launcher.mkdir()
         for file in (kind, kind + ".conf"):
             (launcher / file).symlink_to(SOURCE / "integrations" / file)
-        if kind == "controller":
+        if kind == "modal":
+            (launcher / "controller.conf").symlink_to(SOURCE / "integrations/controller.conf")
+        if kind in ("controller", "modal"):
             (launcher / "sidebar.conf").symlink_to(SOURCE / "integrations/sidebar.conf")
         binary = self.home / ("bin/jmux-preview" if kind == "preview" else f"bin/{kind}/jmux")
         binary.parent.mkdir(exist_ok=True)
@@ -1012,6 +1021,25 @@ end
             os.write(self.fd, b"\x01\t")
             self.wait(lambda index=index: self.tmux("list-clients", "-F", "#{window_index}") == index)
 
+    def test_codex_hook_environment(self):
+        hooks = self.home / ".codex/hooks.json"
+        hooks.write_text(hooks.read_text().replace("$JMUX_RUN", "$FLEET_RUN"))
+        self.preview("controller")
+        pane = self.tmux("new-window", "-P", "-F", "#{pane_id}", "-c", str(self.repo),
+                         str(self.home / "bin/controller/jmux"), "run", "codex")
+        self.wait_ready(pane)
+        db = sqlite3.connect(Path(self.socket).parent / "fleet.db")
+        self.addCleanup(db.close)
+        def state():
+            return db.execute("SELECT state FROM runs WHERE pane=?", (pane,)).fetchone()[0]
+        self.assertEqual(state(), "unconfirmed")
+        self.event(pane, "SessionStart", source="startup", session_id="codex-1")
+        self.assertEqual(state(), "idle")
+        self.event(pane, "UserPromptSubmit", session_id="codex-1", turn_id="first")
+        self.assertEqual(state(), "working")
+        self.event(pane, "Stop", session_id="codex-1", turn_id="first")
+        self.assertIn(state(), ("reply", "idle"))
+
     def test_controller_classic(self):
         self.cmd("git", "-C", str(self.repo), "remote", "add", "origin", str(self.repo))
         editor = self.home / "bin/nvim"
@@ -1019,25 +1047,67 @@ end
         editor.chmod(0o755)
         self.preview("controller")
         self.popup_text("Pinned repositories", b"\x01n")
-        self.popup_text("Use Codex", b"\r\r")
-        self.popup_text("Use Claude", b"a")
+        self.popup_text("Codex first", b"\r\r")
+        self.popup_text("Claude first", b"a")
         self.popup_text("New branch", b"\r")
-        self.popup_text("2:Codex", b"feat/classic\r")
+        self.popup_text("2:Agents", b"feat/classic\r")
         self.wait(lambda: self.tmux("list-clients", "-F", "#{session_name}") == "api/feat-classic")
         self.assertEqual(self.tmux("list-windows", "-F", "#{window_index} #{window_name} #{window_panes}"),
-                         "1 Editor 1\n2 Codex 2")
-        self.wait_ready("api/feat-classic:2")
-        os.write(self.fd, b"\x01\t")
-        self.wait(lambda: self.tmux("list-clients", "-F", "#{window_name}") == "Codex")
-        os.write(self.fd, b"\x01\t")
-        self.wait(lambda: self.tmux("list-clients", "-F", "#{window_name}") == "Editor")
-        os.write(self.fd, b"\x012")
-        self.wait(lambda: self.tmux("list-clients", "-F", "#{window_name}") == "Codex")
-        agent, shell = self.tmux("list-panes", "-F", "#{pane_left} #{pane_top} #{pane_width}").splitlines()
-        self.assertEqual(agent, "0 0 96")
-        self.assertEqual(shell, "97 0 47")
+                         "1 Editor 1\n2 Agents 2\n3 Shell 1")
+        for name in ("Agents", "Shell", "Editor", "Agents"):
+            os.write(self.fd, b"\x01\t")
+            self.wait(lambda name=name: self.tmux("list-clients", "-F", "#{window_name}") == name)
+        panes = self.tmux("list-panes", "-F", "#{pane_id} #{pane_top} #{pane_width}").splitlines()
+        for row in panes:
+            pane, top, width = row.split()
+            self.assertEqual(top, "0")
+            self.assertIn(width, ("71", "72"))
+            self.wait_ready(pane)
+        os.write(self.fd, b"\x01linput right\r")
+        self.wait(lambda: (self.home / "input-claude").exists())
+        os.write(self.fd, b"\x01h")
         os.write(self.fd, b"input classic\r")
         self.wait(lambda: (self.home / "input-codex").exists())
+
+    def test_modal_navigation(self):
+        self.preview("modal")
+        target = self.tmux("new-session", "-dP", "-F", "#{pane_id}", "-s", "billing", "-c", str(self.home))
+        before = self.tmux("list-panes", "-a", "-F", "#{pane_id} #{window_layout}")
+        self.popup_text("q Hide", b"\x01f")
+        self.popup_text("Navigate", b"?")
+        self.popup_text("q Hide", b"\x1b")
+        self.popup_text("Pinned repositories", b"n")
+        self.popup_text("q Hide", b"\x1b")
+        self.assertEqual(before, self.tmux("list-panes", "-a", "-F", "#{pane_id} #{window_layout}"))
+        os.write(self.fd, b"/billing\r")
+        self.wait(lambda: self.tmux("list-clients", "-F", "#{pane_id}") == target)
+        self.popup_text("echo switched", b"echo switched > switched\r")
+        self.wait(lambda: (self.home / "switched").exists())
+        self.popup_text("q Hide", b"\x01f")
+        self.popup_text("echo switched", b"\x1b")
+        os.write(self.fd, b"touch cancelled\r")
+        self.wait(lambda: (self.home / "cancelled").exists())
+        self.assertEqual(self.tmux("list-panes", "-a", "-F", "#{@jmux_sidebar}"), "")
+
+    def test_modal_unpinned(self):
+        other = self.home / "other repo"
+        self.cmd("git", "clone", "-q", str(self.repo), str(other))
+        (other / "sub").mkdir()
+        (self.home / "pins").unlink()
+        self.preview("modal")
+        self.popup_text("Open path", b"\x01n")
+        self.popup_text("Repository path", b"o")
+        self.popup_text("Enter a Git worktree", b"~/missing\r")
+        self.popup_text("Classic", b"\x15~/other repo/sub\r")
+        os.write(self.fd, b"j\r")
+        self.wait(lambda: self.tmux("list-clients", "-F", "#{session_name}") == "other repo")
+        self.assertEqual(self.tmux("list-clients", "-F", "#{pane_current_path}"), str(other))
+        self.popup_text("q Hide", b"\x01f")
+        self.popup_text("Repository path", b"o")
+        os.write(self.fd, b"../api\r")
+        self.wait(lambda: self.tmux("list-clients", "-F", "#{session_name}") == "home")
+        self.assertEqual(len(self.tmux("list-sessions").splitlines()), 2)
+        self.assertFalse((self.home / "pins").exists())
 
     def test_controller_workspace(self):
         self.cmd("git", "-C", str(self.repo), "remote", "add", "origin", str(self.repo))
@@ -1233,9 +1303,9 @@ end
         target = "storefront/some tree"
         self.wait(lambda: self.tmux("list-clients", "-F", "#{session_name}") == target)
         self.assertEqual(self.tmux("list-windows", "-t", target, "-F", "#{window_name}").splitlines(),
-                         ["Editor", "Claude"])
-        self.wait_ready(target + ":Claude")
-        self.assertEqual(self.tmux("list-windows", "-t", target, "-F", "#{window_panes}"), "2\n2")
+                         ["Editor", "Agents", "Shell"])
+        self.wait_ready(target + ":Agents")
+        self.assertEqual(self.tmux("list-windows", "-t", target, "-F", "#{window_panes}"), "2\n2\n1")
         self.wait(lambda: "refunds" in screen())
         self.popup_text("Pinned repositories", b"\x01n")
         os.write(self.fd, b"j\rj\r")

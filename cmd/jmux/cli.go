@@ -59,7 +59,7 @@ func run(args []string) (int, error) {
 	case "__sessions":
 		return 0, workspace.PickSession()
 	case "__restore":
-		target, err := workspace.RestoreController()
+		target, err := workspace.RestoreController(args)
 		if err == nil {
 			fmt.Println(target)
 		}

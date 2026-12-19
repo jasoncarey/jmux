@@ -22,7 +22,31 @@ type popupResult struct {
 	choice  int
 }
 
+func (m *sideModel) inDialog() bool {
+	return m.popup || m.modal && m.mode != "" && m.mode != "search"
+}
+
+func (m *sideModel) beginDialog(mode string) {
+	m.mode, m.input, m.query, m.caret, m.scroll = mode, "", "", 0, 0
+	m.autoReview = false
+	m.menu = sessionMenu{}
+	switch mode {
+	case "setup":
+		m.edit = m.presets[m.choice]
+		m.edit.Windows = slices.Clone(m.edit.Windows)
+		for i, w := range m.edit.Windows {
+			m.edit.Windows[i].Apps = slices.Clone(w.Apps)
+		}
+	case "pins":
+		m.menuPage(mode, "")
+	}
+}
+
 func (m *sideModel) dialog(mode string) tea.Cmd {
+	if m.modal {
+		m.beginDialog(mode)
+		return nil
+	}
 	m.busy = true
 	side, key, agent, choice := m.pane, m.current().key, m.agent, m.choice
 	return func() tea.Msg {
@@ -114,32 +138,26 @@ func SidebarPopup(db *store.DB, origin string, args []string) error {
 	if err != nil || choice < 0 || choice >= len(presets) {
 		return errors.New("setup changed, reopen launcher")
 	}
-	m := &sideModel{popup: true, mode: mode, db: db, origin: origin, pane: side, agent: agent,
+	m := &sideModel{popup: true, db: db, origin: origin, pane: side, agent: agent,
 		presets: presets, choice: choice, fold: map[string]bool{}}
 	switch mode {
-	case "setup":
-		m.edit = presets[choice]
-		m.edit.Windows = slices.Clone(m.edit.Windows)
-		for i, w := range m.edit.Windows {
-			m.edit.Windows[i].Apps = slices.Clone(w.Apps)
-		}
-	case "help":
-	case "pins", "task branch", "note", "review", "rename", "close", "remove":
+	case "setup", "help":
+	case "pins", "path", "task branch", "note", "review", "rename", "close", "remove":
 		m.data = loadSide(db, origin, side, sideData{})
 		if m.data.err != nil {
 			return m.data.err
 		}
 		m.filter(key)
-		if mode == "pins" {
-			m.menuPage(mode, "")
-		} else if key == "" || m.current().key != key {
-			return errors.New("selection no longer available")
-		} else {
+		if mode != "pins" && mode != "path" {
+			if key == "" || m.current().key != key {
+				return errors.New("selection no longer available")
+			}
 			m.target = m.current()
 		}
 	default:
 		return errors.New("unknown sidebar dialog")
 	}
+	m.beginDialog(mode)
 	if _, err = tea.NewProgram(m, tea.WithColorProfile(colorprofile.TrueColor)).Run(); err != nil {
 		return err
 	}
