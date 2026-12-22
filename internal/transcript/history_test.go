@@ -46,7 +46,8 @@ func TestNativeHistory(t *testing.T) {
 		if live, ok := Live(c.Provider, c.ID, Conversation{}); !ok || live != c {
 			t.Fatalf("wanted %+v, got %+v", c, live)
 		}
-		msgs, err := c.Messages()
+		thread, err := c.Read()
+		msgs := thread.Messages
 		if err != nil || len(msgs) != 2 || msgs[0].Text != c.Title || msgs[1].Role != "assistant" {
 			t.Fatal(msgs, err)
 		}
@@ -66,5 +67,38 @@ func TestNativeHistory(t *testing.T) {
 	write("sessions/rollout-other.jsonl", codex)
 	if _, ok := Live("codex", "other", Conversation{}); ok {
 		t.Fatal("trusted a filename over its conversation ID")
+	}
+}
+
+func TestThreadUsage(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("CODEX_HOME", dir)
+	t.Setenv("CLAUDE_CONFIG_DIR", dir)
+	for _, tc := range []struct {
+		app, folder, data string
+		want              Usage
+	}{
+		{"codex", "sessions", `{"type":"turn_context","payload":{"model":"demo"}}
+{"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":100}}}}
+{"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":300,"cached_input_tokens":50,"output_tokens":24}}}}
+{"type":"event_msg","payload":{"type":"token_count","info":null}}
+`, Usage{Input: 300, Cached: 50, Output: 24}},
+		{"claude", "projects", `{"type":"assistant","message":{"id":"one","model":"demo","usage":{"input_tokens":4,"output_tokens":1}}}
+{"type":"assistant","message":{"id":"one","model":"demo","usage":{"input_tokens":4,"cache_read_input_tokens":40,"cache_creation_input_tokens":5,"output_tokens":7}}}
+{"type":"assistant","message":{"id":"two","model":"demo","usage":{"input_tokens":2,"output_tokens":5}}}
+`, Usage{Input: 51, Cached: 40, Output: 12}},
+	} {
+		folder := filepath.Join(dir, tc.folder)
+		if err := os.MkdirAll(folder, 0700); err != nil {
+			t.Fatal(err)
+		}
+		c := Conversation{Provider: tc.app, file: "demo.jsonl"}
+		if err := os.WriteFile(filepath.Join(folder, c.file), []byte(tc.data), 0600); err != nil {
+			t.Fatal(err)
+		}
+		thread, err := c.Read()
+		if err != nil || thread.Model != "demo" || thread.Usage != tc.want {
+			t.Fatal(tc.app, thread, err)
+		}
 	}
 }

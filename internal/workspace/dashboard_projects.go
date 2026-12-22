@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/jasoncarey/jmux/internal/attention"
 	"github.com/jasoncarey/jmux/internal/command"
 )
 
@@ -70,18 +71,39 @@ func (d *dashboard) addProjects() {
 
 func (d *dashboard) foldProject(key string) {
 	row := d.current()
-	if row.parent != "" && key == "left" {
-		d.filter(row.parent)
+	if row.parent != "" && key != "space" {
+		if key == "left" {
+			d.filter(row.parent)
+		}
 		return
 	}
-	if !row.hasChildren || d.query != "" {
+	if (!row.hasChildren && row.parent == "") || d.query != "" {
 		return
 	}
+	root := cmp.Or(row.parent, row.path)
 	if d.folded == nil {
 		d.folded = make(map[string]bool)
 	}
-	d.folded[row.path] = key == "left"
-	d.filter(row.path)
+	d.folded[root] = key == "left" || key == "space" && !d.folded[root]
+	d.filter(root)
+}
+
+func (d *dashboard) projectAgent(path string) attention.Run {
+	session := projectSession(d.live, path)
+	if session == "" {
+		return attention.Run{}
+	}
+	var reviewer attention.Run
+	for _, run := range d.live.Runs {
+		if run.Command != "" || run.Conversation == "" || d.live.Panes[run.Pane].Session != session {
+			continue
+		}
+		if !run.Reviewer {
+			return run
+		}
+		reviewer = run
+	}
+	return reviewer
 }
 
 func (d *dashboard) inProject(dir string) bool {

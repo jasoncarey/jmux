@@ -1074,10 +1074,25 @@ end
         tree = self.home / "refund checkout"
         self.cmd("git", "worktree", "add", "-qb", "fix/refunds", str(tree), cwd=self.repo)
         self.tmux("new-session", "-d", "-s", "renamed", "-c", str(tree))
+        sessions = self.home / ".codex/sessions"
+        sessions.mkdir()
+        records = [
+            {"type": "session_meta", "payload": {"id": "fix", "cwd": str(tree)}},
+            {"type": "response_item", "payload": {"type": "message", "role": "user",
+                                                  "content": [{"type": "input_text", "text": "Check invoice totals"}]}},
+            {"type": "event_msg", "payload": {"type": "token_count", "info": {
+                "total_token_usage": {"input_tokens": 321, "output_tokens": 54}}}},
+        ]
+        (sessions / "rollout-fix.jsonl").write_text("".join(json.dumps(x) + "\n" for x in records))
         self.attach()
         self.popup_text("No tracked agents", b"\x01g")
         self.popup_text("fix/refunds", b"2")
-        self.popup_text("renamed", b"j")
+        self.popup_text("expand", b" ")
+        self.popup_text("fix/refunds", b" ")
+        info = self.popup_text("Check invoice totals", b"j")
+        self.assertIn("renamed", info)
+        self.assertIn("Created", info)
+        self.assertIn("321", info)
         os.write(self.fd, b"\r")
         self.wait(lambda: self.tmux("list-clients", "-F", "#{session_name}") == "renamed")
         self.assertEqual((self.home / "pins").read_text(), f"{self.repo}\n{self.home}/missing\n")

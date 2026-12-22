@@ -45,7 +45,7 @@ func TestDashboardAgentOrderAndSelection(t *testing.T) {
 func TestDashboardLayout(t *testing.T) {
 	d := dashboard{tab: conversationsTab, conversations: []transcript.Conversation{{Provider: "codex", Title: "Fix 税 totals", Directory: "/code/api", ID: "demo"}}}
 	d.filter("")
-	d.preview.messages = []transcript.Message{{Role: "user", Text: "first turn\x1b]52;c;hidden\a"}, {Role: "assistant", Text: strings.Repeat("line\n", 60) + "last turn"}}
+	d.preview.Messages = []transcript.Message{{Role: "user", Text: "first turn\x1b]52;c;hidden\a"}, {Role: "assistant", Text: strings.Repeat("line\n", 60) + "last turn"}}
 	for _, size := range [][2]int{{34, 16}, {56, 19}, {80, 24}, {136, 36}} {
 		d.width, d.height = size[0], size[1]
 		d.offset = 0
@@ -80,7 +80,7 @@ func TestResumedCodexAwaitsHook(t *testing.T) {
 func TestDashboardReading(t *testing.T) {
 	const link = "https://github.com/example/api/blob/0123456789/src/billing/total.ts#L72"
 	d := dashboard{width: 112, height: 24, rows: []dashboardRow{{key: "main", app: "codex", title: "api", path: "/api", run: attention.Run{Pane: "%5", State: "idle", Changed: 1700000000}}}}
-	d.preview.messages = []transcript.Message{
+	d.preview.Messages = []transcript.Message{
 		{Role: "user", Text: "Has the fix landed?"},
 		{Role: "assistant", Text: "Yes, [#8542](https://github.com/example/api/pull/8542) has merged.\n\nSee " + link + " for details."},
 	}
@@ -195,6 +195,15 @@ func TestDashboardProjectWorktrees(t *testing.T) {
 	if len(d.rows) != 4 {
 		t.Fatal(d.rows)
 	}
+	d.filter(fix)
+	d.key(tea.KeyPressMsg{Code: tea.KeySpace})
+	if len(d.rows) != 2 || d.current().path != root {
+		t.Fatal(d.rows)
+	}
+	d.key(tea.KeyPressMsg{Code: tea.KeySpace})
+	if len(d.rows) != 4 {
+		t.Fatal(d.rows)
+	}
 	d.conversations = []transcript.Conversation{
 		{Directory: root, ID: "root"}, {Directory: fix, ID: "child"}, {Directory: other, ID: "other"},
 	}
@@ -221,5 +230,40 @@ func TestDashboardBareProject(t *testing.T) {
 	d.key(tea.KeyPressMsg{Code: tea.KeyEnter})
 	if d.current().path != "/checkout" {
 		t.Fatal(d.rows)
+	}
+}
+
+func TestProjectActivity(t *testing.T) {
+	d := dashboard{tab: projectsTab, width: 116, height: 34,
+		rows: []dashboardRow{{key: "/api", path: "/api", title: "api", branch: "main"}},
+		live: attention.Snapshot{
+			Panes: map[string]attention.Pane{
+				"%1": {Session: "$1", Name: "billing", Path: "/api", Created: 1700000000, Attached: true},
+				"%2": {Session: "$1", Name: "billing", Path: "/api", Created: 1700000000, Attached: true},
+			},
+			Runs: []attention.Run{
+				{Pane: "%2", Provider: "claude", Conversation: "review", State: "permission", Reviewer: true},
+				{Pane: "%1", Provider: "codex", Conversation: "live", State: "working"},
+			},
+		},
+	}
+	d.preview.thread = transcript.Conversation{Provider: "codex", ID: "live", Directory: "/api"}
+	d.preview.Model = "demo"
+	d.preview.Usage = transcript.Usage{Input: 800, Cached: 600, Output: 44}
+	d.preview.Messages = []transcript.Message{
+		{Role: "user", Text: "Earlier question"},
+		{Role: "user", Text: "Did it work?"},
+		{Role: "assistant", Text: "All tests passed."},
+	}
+	screen := ansi.Strip(d.View().Content)
+	for _, want := range []string{"Live conversation", "Created", "attached", "Reviewer", "approval", "working", "800 in", "75%", "Did it work?", "All tests passed."} {
+		if !strings.Contains(screen, want) {
+			t.Fatalf("missing %q\n%s", want, screen)
+		}
+	}
+	d.live = attention.Snapshot{}
+	screen = ansi.Strip(d.View().Content)
+	if !strings.Contains(screen, "Latest conversation") || !strings.Contains(screen, "Closed") || strings.Contains(screen, "Created") || strings.Contains(screen, "Earlier question") {
+		t.Fatal(screen)
 	}
 }

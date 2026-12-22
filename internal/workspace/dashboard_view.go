@@ -135,28 +135,8 @@ func (d *dashboard) listBox(w, h int) []string {
 		title, status, color := r.title, "", label
 		switch d.tab {
 		case projectsTab:
-			switch {
-			case r.parent != "":
-				edge := "  └─ "
-				if i+1 < len(d.rows) && d.rows[i+1].parent == r.parent {
-					edge = "  ├─ "
-				}
-				left += tint(5, label, edge)
-			case r.hasChildren:
-				arrow := "▾"
-				if d.folded[r.path] && d.query == "" {
-					arrow = "▸"
-				}
-				left += tint(2, lavender, arrow)
-			default:
-				left += tint(2, label, "")
-			}
-			if r.branch != "" {
-				title += "  ·  " + r.branch
-			}
-			if projectSession(d.live, r.path) != "" {
-				status, color = "open", mint
-			}
+			lines = append(lines, d.projectLine(i, width, mark))
+			continue
 		case conversationsTab:
 			left += tint(2, agentTint(r.app), "●")
 			status = r.conversation.Updated.Format("02 Jan")
@@ -226,8 +206,8 @@ func (d *dashboard) previewLines(width int) []dashboardLine {
 		add(label, "Loading…")
 	case d.preview.err != nil:
 		add(red, d.preview.err.Error())
-	case len(d.preview.messages) > 0:
-		for i, m := range d.preview.messages {
+	case len(d.preview.Messages) > 0:
+		for i, m := range d.preview.Messages {
 			if i > 0 {
 				add(label, "")
 			}
@@ -275,61 +255,24 @@ func (d *dashboard) dimensions() (left, top, w, h int) {
 	return
 }
 
+func (p dashboardPreview) tokenText() string {
+	if p.Usage.Input == 0 && p.Usage.Output == 0 {
+		return ""
+	}
+	return fmt.Sprintf("%d in   ·   %d out", p.Usage.Input, p.Usage.Output)
+}
+
 func (d *dashboard) previewSize() (int, int) {
 	_, _, w, h := d.dimensions()
 	if h >= 15 && !d.reading {
 		h -= 6
+		if d.preview.tokenText() != "" {
+			h--
+		}
 	} else {
 		h--
 	}
 	return max(1, w-4), max(1, h-2)
-}
-
-func (d *dashboard) projectBox(w, h int) []string {
-	r := d.current()
-	width := w - 2
-	var lines []string
-	line := func(color shade, s string) { lines = append(lines, tint(width, color, " "+s)) }
-	if r.key != "" {
-		title := r.title
-		if r.parent != "" {
-			title = filepath.Base(r.parent) + "  ·  " + title
-		}
-		line(lavender, title)
-		line(label, shortDir(r.path))
-		line(label, "")
-		if r.branch != "" {
-			line(bodyText, "Branch    "+r.branch)
-		}
-		session := projectSession(d.live, r.path)
-		if r.bare() {
-			line(label, "Bare repository · select a worktree")
-		} else if session != "" {
-			for _, p := range d.live.Panes {
-				if p.Session == session {
-					line(bodyText, "Session   "+p.Name)
-					break
-				}
-			}
-			for _, run := range d.live.Runs {
-				if d.live.Panes[run.Pane].Session == session && run.Command == "" {
-					line(agentTint(run.Provider), providerName(run.Provider)+"     "+agentLabel(run.StateLabel()))
-				}
-			}
-		} else {
-			line(bodyText, "Opens with "+providerName(cmp.Or(os.Getenv("JMUX_PROVIDER"), "claude")))
-		}
-		line(label, "")
-	}
-	if r.parent != "" && !slices.Contains(d.pins, r.path) {
-		line(label, "Linked worktree of "+filepath.Base(r.parent))
-		return dashboardBox(lines, w, h, border)
-	}
-	line(lavender, "Pins")
-	line(label, shortDir(pinsLocation(os.Getenv("HOME"))))
-	line(label, "")
-	line(bodyText, "Unpin keeps files and sessions intact.")
-	return dashboardBox(lines, w, h, border)
 }
 
 func (d *dashboard) detailBox(w, h int) []string {
@@ -363,7 +306,11 @@ func (d *dashboard) detailBox(w, h int) []string {
 	var out, body []string
 	heading := tint(w-2, lavender, " "+title)
 	if h >= 15 && !d.reading {
-		out = dashboardBox([]string{heading, tint(w-2, label, " "+shortDir(r.path)), tint(w-2, bodyText, " "+meta)}, w, 5, border)
+		summary := []string{heading, tint(w-2, label, " "+shortDir(r.path)), tint(w-2, bodyText, " "+meta)}
+		if tokens := d.preview.tokenText(); tokens != "" {
+			summary = append(summary, tint(w-2, mint, " Tokens    "+tokens))
+		}
+		out = dashboardBox(summary, w, len(summary)+2, border)
 		out = append(out, tint(w, label, ""))
 	} else {
 		body = append(body, heading)
@@ -411,14 +358,14 @@ func (d *dashboard) status() (shade, string) {
 	case d.query != "":
 		return label, "Filter   " + d.query
 	case d.tab == projectsTab:
-		return label, "Local pins   ·   " + shortDir(r.path)
+		return label, "Local pins   ·   " + shortDir(pinsLocation(os.Getenv("HOME")))
 	case d.loading && d.tab == conversationsTab:
 		return label, "Reading local history…"
 	case d.project != "":
 		return mint, "Local history   ·   " + shortDir(d.project) + "   ·   3 all projects"
 	case d.tab == conversationsTab:
 		return mint, "Local history   ·   " + shortDir(r.path)
-	case len(d.preview.messages) > 0:
+	case len(d.preview.Messages) > 0:
 		return mint, "● Local transcript   ·   " + cmp.Or(d.live.Summary(), "No alerts")
 	default:
 		return label, "Live pane   ·   " + cmp.Or(d.live.Summary(), "No alerts")
@@ -433,14 +380,12 @@ func (d *dashboard) footer(w int) string {
 		if row.bare() {
 			keys[0].action = "worktrees"
 		}
-		if row.hasChildren && d.query == "" {
+		if (row.hasChildren || row.parent != "") && d.query == "" {
+			action := "collapse"
 			if d.folded[row.path] {
-				keys = append(keys, shortcut{"→", "expand"})
-			} else {
-				keys = append(keys, shortcut{"←", "collapse"})
+				action = "expand"
 			}
-		} else if row.parent != "" {
-			keys = append(keys, shortcut{"←", "project"})
+			keys = append(keys, shortcut{"space", action})
 		}
 		keys = append(keys, shortcut{"n", "add"})
 		if slices.Contains(d.pins, row.path) {

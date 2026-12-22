@@ -24,23 +24,25 @@ func snapshot(db *store.DB, update bool) (Snapshot, error) {
 	s := Snapshot{Panes: map[string]Pane{}}
 	const format = "#{pid}\t#{pane_id}\t#{pane_dead}\t#{session_attached}\t#{window_active}\t#{pane_active}\t" +
 		"#{session_name}\t#{?@jmux_findings,1,0}\t#{session_id}\t#{window_index}\t#{pane_index}\t" +
-		"#{pane_current_command}\t#{?automatic-rename,,#{window_name}}\t#{@jmux_role}\t#{session_path}"
+		"#{pane_current_command}\t#{?automatic-rename,,#{window_name}}\t#{@jmux_role}\t#{session_created}\t#{session_path}"
 	data, err := tmux.Output("list-panes", "-a", "-F", format)
 	if err != nil {
 		return s, err
 	}
 	server := ""
 	for line := range strings.SplitSeq(data, "\n") {
-		f := strings.SplitN(line, "\t", 15)
-		if len(f) != 15 || f[2] != "0" {
+		f := strings.SplitN(line, "\t", 16)
+		if len(f) != 16 || f[2] != "0" {
 			continue
 		}
 		server = f[0]
 		windowIndex, _ := strconv.Atoi(f[9])
 		index, _ := strconv.Atoi(f[10])
 		active := f[4] == "1" && f[5] == "1"
+		created, _ := strconv.ParseInt(f[14], 10, 64)
 		s.Panes[f[1]] = Pane{
-			Name: f[6], Path: f[14], Active: active, focused: f[3] != "0" && active, HasReview: f[7] == "1", Reviewer: f[13] == "reviewer",
+			Name: f[6], Path: f[15], Active: active, focused: f[3] != "0" && active, HasReview: f[7] == "1", Reviewer: f[13] == "reviewer",
+			Created: created, Attached: f[3] != "0",
 			Session: f[8], WindowIndex: windowIndex, Index: index, Command: f[11], WindowName: f[12],
 		}
 	}

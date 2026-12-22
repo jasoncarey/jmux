@@ -11,6 +11,8 @@ type Pane struct {
 	Name, Path                   string
 	Session, WindowName, Command string
 	Index, WindowIndex           int
+	Created                      int64
+	Attached                     bool
 	Active                       bool
 	focused                      bool
 	HasReview                    bool

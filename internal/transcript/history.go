@@ -119,24 +119,38 @@ func Live(app, id string, previous Conversation) (Conversation, bool) {
 	return list[0], true
 }
 
-func (c Conversation) Messages() ([]Message, error) {
+type Thread struct {
+	Messages []Message
+	Usage    Usage
+	Model    string
+}
+
+type Usage struct {
+	Input      int64 `json:"input_tokens"`
+	Output     int64 `json:"output_tokens"`
+	Cached     int64 `json:"cached_input_tokens"`
+	CacheRead  int64 `json:"cache_read_input_tokens"`
+	CacheWrite int64 `json:"cache_creation_input_tokens"`
+}
+
+func (c Conversation) Read() (Thread, error) {
+	var thread Thread
 	dir, err := historyDir(c.Provider)
 	if err != nil {
-		return nil, err
+		return thread, err
 	}
 	root, err := os.OpenRoot(dir)
 	if err != nil {
-		return nil, err
+		return thread, err
 	}
 	defer cleanup.Close(root)
-	var messages []Message
-	err = c.scan(root, &messages)
-	return messages, err
+	err = c.scan(root, &thread)
+	return thread, err
 }
 
 // Stop at the first human prompt when building the index. Only the selected
 // conversation needs to be read through to the end.
-func (c *Conversation) scan(root *os.Root, messages *[]Message) error {
+func (c *Conversation) scan(root *os.Root, thread *Thread) error {
 	f, err := root.OpenFile(c.file, os.O_RDONLY|syscall.O_NONBLOCK|syscall.O_NOFOLLOW, 0)
 	if err != nil {
 		return err
@@ -150,6 +164,8 @@ func (c *Conversation) scan(root *os.Root, messages *[]Message) error {
 		return errors.New("not a regular transcript")
 	}
 	c.Updated = info.ModTime()
+	// Claude may repeat usage for multiple content blocks of the same response.
+	responses := make(map[string]Usage)
 	reader := bufio.NewReader(io.LimitReader(f, info.Size()))
 	for {
 		line, err := readRecord(reader)
@@ -164,9 +180,12 @@ func (c *Conversation) scan(root *os.Root, messages *[]Message) error {
 			} else if record.Type == "session_meta" {
 				c.ID, c.Directory = record.Payload.ID, record.Payload.Cwd
 			}
+			if thread != nil {
+				thread.observe(c.Provider, record, responses)
+			}
 			if m := record.message(); m.Text != "" {
-				if messages != nil {
-					*messages = append(*messages, m)
+				if thread != nil {
+					thread.Messages = append(thread.Messages, m)
 				} else if m.Role == "user" {
 					title := []rune(strings.Join(strings.Fields(m.Text), " "))
 					c.Title = string(title[:min(160, len(title))])
@@ -180,6 +199,29 @@ func (c *Conversation) scan(root *os.Root, messages *[]Message) error {
 		if err != nil {
 			return err
 		}
+	}
+}
+
+func (thread *Thread) observe(provider string, r historyRecord, responses map[string]Usage) {
+	switch {
+	case provider == "codex" && r.Type == "event_msg" && r.Payload.Type == "token_count":
+		// Codex reports cumulative totals, including cached input.
+		if total := r.Payload.Info.Total; total != nil {
+			thread.Usage = *total
+		}
+	case provider == "codex" && r.Type == "turn_context":
+		thread.Model = cmp.Or(r.Payload.Model, thread.Model)
+	case provider == "claude" && r.Type == "assistant" && r.Message.Usage != nil:
+		thread.Model = cmp.Or(r.Message.Model, thread.Model)
+		u := *r.Message.Usage
+		u.Input += u.CacheRead + u.CacheWrite
+		prev := responses[r.Message.ID]
+		if r.Message.ID != "" {
+			responses[r.Message.ID] = u
+		}
+		thread.Usage.Input += u.Input - prev.Input
+		thread.Usage.Cached += u.CacheRead - prev.CacheRead
+		thread.Usage.Output += u.Output - prev.Output
 	}
 }
 
@@ -209,11 +251,18 @@ type historyRecord struct {
 	Session               string `json:"sessionId"`
 	Meta                  bool   `json:"isMeta"`
 	Sidechain             bool   `json:"isSidechain"`
-	Message               struct{ Content json.RawMessage }
-	Payload               struct {
-		Type, ID, Cwd, Originator, Role string
-		Source                          json.RawMessage
-		Content                         json.RawMessage
+	Message               struct {
+		ID, Model string
+		Usage     *Usage
+		Content   json.RawMessage
+	}
+	Payload struct {
+		Type, ID, Cwd, Originator, Role, Model string
+		Info                                   struct {
+			Total *Usage `json:"total_token_usage"`
+		}
+		Source  json.RawMessage
+		Content json.RawMessage
 	}
 }
 

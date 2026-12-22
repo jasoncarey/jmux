@@ -49,6 +49,7 @@ type dashboard struct {
 	trees                        map[string]item
 	folded                       map[string]bool
 	conversations                []transcript.Conversation
+	latest                       map[string]transcript.Conversation
 	query, notice                string
 	rows                         []dashboardRow
 	width, height, index, offset int
@@ -62,15 +63,16 @@ type dashboardPreview struct {
 	generation int
 	screen     string
 	thread     transcript.Conversation
-	messages   []transcript.Message
-	err        error
-	width      int
-	lines      []dashboardLine
+	transcript.Thread
+	err   error
+	width int
+	lines []dashboardLine
 }
 
 type historyMsg struct {
-	list []transcript.Conversation
-	err  error
+	list   []transcript.Conversation
+	latest map[string]transcript.Conversation
+	err    error
 }
 
 func Dashboard(db *store.DB, client string) error {
@@ -166,31 +168,46 @@ func (d *dashboard) inspect(reset bool) tea.Cmd {
 	d.generation++
 	row, gen := d.current(), d.generation
 	d.inspecting = false
-	if d.tab == projectsTab || row.key == "" {
+	if row.key == "" {
 		d.reading = false
 		return nil
 	}
+	if d.tab == projectsTab {
+		row.run = d.projectAgent(row.path)
+		row.app = row.run.Provider
+		row.conversation = d.latest[row.path]
+		if row.run.Conversation == "" && row.conversation.ID == "" {
+			d.preview = dashboardPreview{}
+			return nil
+		}
+	}
+	project := d.tab == projectsTab
 	d.inspecting = true
 	previous := d.preview
 	return func() tea.Msg {
 		p := dashboardPreview{generation: gen}
-		if row.run.Pane == "" {
-			p.messages, p.err = row.conversation.Messages()
-			return p
-		}
+		c := row.conversation
 		// Approval prompts live in the terminal and may not be in the transcript.
-		if row.run.State != "permission" && row.run.State != "failed" {
-			if c, ok := transcript.Live(row.app, row.run.Conversation, previous.thread); ok {
-				if previous.thread == c {
-					previous.generation = gen
-					return previous
-				}
-				if messages, err := c.Messages(); err == nil && len(messages) > 0 {
-					p.thread, p.messages = c, messages
-					return p
-				}
+		if row.run.Conversation != "" && (project || (row.run.State != "permission" && row.run.State != "failed")) {
+			if live, ok := transcript.Live(row.app, row.run.Conversation, previous.thread); ok {
+				c = live
 			}
 		}
+		if c.ID != "" {
+			if previous.thread == c && previous.err == nil {
+				previous.generation = gen
+				return previous
+			}
+			p.thread = c
+			p.Thread, p.err = c.Read()
+			if p.err == nil && len(p.Messages) > 0 {
+				return p
+			}
+		}
+		if project || row.run.Pane == "" {
+			return p
+		}
+		p = dashboardPreview{generation: gen}
 		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 		defer cancel()
 		p.screen, p.err = command.LimitedOutput(ctx, 256<<10, "tmux", "capture-pane", "-p", "-J", "-S", "-200", "-t", row.run.Pane)
@@ -206,7 +223,17 @@ func (d *dashboard) loadHistory() tea.Cmd {
 	d.loading = true
 	return func() tea.Msg {
 		list, err := transcript.History()
-		return historyMsg{list, err}
+		latest := make(map[string]transcript.Conversation)
+		for _, c := range list {
+			if _, ok := latest[c.Directory]; !ok {
+				latest[c.Directory] = c
+				path := canonical(c.Directory)
+				if _, ok := latest[path]; !ok {
+					latest[path] = c
+				}
+			}
+		}
+		return historyMsg{list, latest, err}
 	}
 }
 
@@ -221,6 +248,9 @@ func (d *dashboard) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return d, next
 		}
 		d.live = k.snapshot
+		if d.tab == projectsTab && !d.inspecting {
+			return d, tea.Batch(next, d.inspect(false))
+		}
 		if d.tab == agentsTab {
 			before := d.current()
 			d.filter(before.key)
@@ -236,8 +266,8 @@ func (d *dashboard) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return d, next
 	case historyMsg:
 		d.loading = false
-		d.conversations = k.list
-		if d.tab == conversationsTab {
+		d.conversations, d.latest = k.list, k.latest
+		if d.tab == projectsTab || d.tab == conversationsTab {
 			if k.err != nil {
 				d.notice = "Some history unavailable · " + k.err.Error()
 			}
@@ -272,6 +302,7 @@ func (d *dashboard) key(k tea.KeyPressMsg) tea.Cmd {
 	if d.removing {
 		if key == "y" {
 			d.editProject()
+			return d.inspect(true)
 		} else {
 			d.removing = false
 		}
@@ -283,6 +314,7 @@ func (d *dashboard) key(k tea.KeyPressMsg) tea.Cmd {
 			d.adding = false
 		case "enter":
 			d.editProject()
+			return d.inspect(true)
 		case "backspace":
 			d.input = back(d.input)
 		case "ctrl+u":
@@ -352,11 +384,15 @@ func (d *dashboard) key(k tea.KeyPressMsg) tea.Cmd {
 		} else {
 			d.filter("")
 		}
-		if tab == conversationsTab {
+		if tab == projectsTab || tab == conversationsTab {
 			return tea.Batch(d.inspect(true), d.loadHistory())
 		}
 	case "space":
-		if d.tab != projectsTab && d.current().key != "" {
+		if d.tab == projectsTab {
+			d.foldProject("space")
+			return d.inspect(true)
+		}
+		if d.current().key != "" {
 			d.reading = true
 		}
 		return nil
@@ -372,6 +408,7 @@ func (d *dashboard) key(k tea.KeyPressMsg) tea.Cmd {
 	case "left", "right":
 		if d.tab == projectsTab {
 			d.foldProject(key)
+			return d.inspect(true)
 		}
 		return nil
 	case "r":
@@ -380,6 +417,7 @@ func (d *dashboard) key(k tea.KeyPressMsg) tea.Cmd {
 		}
 		if d.tab == projectsTab {
 			d.loadProjects(d.current().key)
+			return tea.Batch(d.inspect(true), d.loadHistory())
 		}
 	case "/":
 		d.searching = true
@@ -404,7 +442,7 @@ func (d *dashboard) key(k tea.KeyPressMsg) tea.Cmd {
 			if row.bare() {
 				d.foldProject("right")
 				d.index++
-				return nil
+				return d.inspect(true)
 			}
 			if err := d.open(row); err != nil {
 				d.notice = err.Error()
