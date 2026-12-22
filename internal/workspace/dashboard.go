@@ -44,6 +44,7 @@ type dashboard struct {
 	tab                          int
 	searching, loading, reading  bool
 	adding, removing             bool
+	deleting                     *sideNode
 	input, project               string
 	pins                         []string
 	trees, agentTrees            map[string]item
@@ -360,7 +361,7 @@ func (d *dashboard) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 }
 
 func (d *dashboard) typeToFilter() bool {
-	return d.tab != conversationsTab && !d.reading && !d.adding && !d.removing
+	return d.tab != conversationsTab && !d.reading && !d.adding && !d.removing && d.deleting == nil
 }
 
 func (d *dashboard) setQuery(query string) tea.Cmd {
@@ -388,11 +389,21 @@ func (d *dashboard) key(k tea.KeyPressMsg) tea.Cmd {
 		}
 		return nil
 	}
-	if d.adding {
+	if d.adding || d.deleting != nil {
 		switch key {
 		case "esc":
 			d.adding = false
+			d.deleting = nil
 		case "enter":
+			if d.deleting != nil {
+				target := *d.deleting
+				d.deleting = nil
+				if d.input != "yes" {
+					return nil
+				}
+				d.closeProject(target, true)
+				return d.inspect(true)
+			}
 			d.editProject()
 			return d.inspect(true)
 		case "backspace":
@@ -498,6 +509,15 @@ func (d *dashboard) key(k tea.KeyPressMsg) tea.Cmd {
 		}
 		return nil
 	case "ctrl+x":
+		if d.tab == projectsTab {
+			target := d.projectTarget()
+			if target.sessionID != "" {
+				d.closeProject(target, false)
+				return d.inspect(true)
+			}
+		}
+		return nil
+	case "ctrl+p":
 		d.removing = d.tab == projectsTab && slices.Contains(d.pins, d.current().path)
 		return nil
 	case "ctrl+h", "ctrl+l":
@@ -544,6 +564,16 @@ func (d *dashboard) key(k tea.KeyPressMsg) tea.Cmd {
 	case "ctrl+k":
 		d.index = max(0, d.index-1)
 	case "pgup", "pgdown", "ctrl+u", "ctrl+d", "home", "end":
+		if d.tab == projectsTab && key == "ctrl+d" {
+			target := d.projectTarget()
+			if target.linked() {
+				d.input = ""
+				d.deleting = &target
+			} else {
+				d.notice = "Select a linked worktree to delete"
+			}
+			return nil
+		}
 		width, height := d.previewSize()
 		limit := max(0, len(d.previewLines(width))-height)
 		d.offset = min(limit, max(0, d.offset-pageDelta(key, height)))
@@ -639,11 +669,15 @@ func (d *dashboard) resume(c transcript.Conversation, s attention.Snapshot) erro
 }
 
 func projectSession(s attention.Snapshot, path string) string {
-	session := ""
+	return projectPane(s, path).Session
+}
+
+func projectPane(s attention.Snapshot, path string) attention.Pane {
+	var pane attention.Pane
 	for _, p := range s.Panes {
-		if canonical(p.Path) == path && (session == "" || p.Session < session) {
-			session = p.Session
+		if canonical(p.Path) == path && (pane.Session == "" || p.Session < pane.Session) {
+			pane = p
 		}
 	}
-	return session
+	return pane
 }

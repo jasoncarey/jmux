@@ -151,6 +151,13 @@ func sidebarCommand(name string, args ...string) error {
 	return err
 }
 
+func (n sideNode) closeChecked(client string, remove bool) error {
+	if err := n.checkSession(remove); err != nil {
+		return err
+	}
+	return n.close(client, n.sessionID, remove, sidebarCommand)
+}
+
 func (n sideNode) checkSession(remove bool) error {
 	sessions, err := tmux.Output("list-sessions", "-F", "#{session_id}\t#{session_name}\t#{session_attached}\t#{session_path}")
 	if err != nil {

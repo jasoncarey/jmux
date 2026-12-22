@@ -288,9 +288,18 @@ func TestDashboardProjectWorktrees(t *testing.T) {
 	if len(d.rows) != 2 || d.rows[0].path != root || d.current().path != fix {
 		t.Fatal(d.rows)
 	}
-	d.key(tea.KeyPressMsg{Code: 'x', Mod: tea.ModCtrl})
+	d.key(tea.KeyPressMsg{Code: 'p', Mod: tea.ModCtrl})
 	if d.removing {
 		t.Fatal("automatic worktree offered unpin")
+	}
+	d.key(tea.KeyPressMsg{Code: 'd', Mod: tea.ModCtrl})
+	if d.deleting == nil || d.deleting.path != fix || d.deleting.root != root {
+		t.Fatal("expected confirmation for the selected linked worktree")
+	}
+	d.key(tea.KeyPressMsg{Code: 'y', Text: "y"})
+	d.key(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if d.deleting != nil || d.notice != "" || d.current().path != fix {
+		t.Fatal("incomplete confirmation should cancel deletion")
 	}
 	d.key(tea.KeyPressMsg{Code: 'h', Mod: tea.ModCtrl})
 	if d.current().path != root {

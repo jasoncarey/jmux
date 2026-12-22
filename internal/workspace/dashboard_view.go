@@ -331,6 +331,12 @@ func (d *dashboard) status() (shade, string) {
 		return sky, "Git path   " + d.input + "▏"
 	case d.removing:
 		return peach, "Unpin " + shortDir(r.path) + "?"
+	case d.deleting != nil:
+		action := "Delete worktree"
+		if d.deleting.sessionID != "" {
+			action += " and close session"
+		}
+		return rose, action + " · " + shortDir(d.deleting.path) + "?"
 	case d.searching:
 		return sky, "/ " + d.query + "▏"
 	case d.typeToFilter() && d.query != "":
@@ -368,21 +374,27 @@ func (d *dashboard) footer(w int) string {
 		if row.bare() {
 			keys[0].action = "worktrees"
 		}
+		if projectSession(d.live, row.path) != "" {
+			keys = append(keys, shortcut{"ctrl+x", "close session"})
+		}
+		if row.parent != "" {
+			keys = append(keys, shortcut{"ctrl+d", "delete worktree"})
+		}
 		if (row.hasChildren || row.parent != "") && d.query == "" {
 			keys = append(keys, shortcut{"ctrl+h/l", "fold/expand"})
 		}
 		keys = append(keys, shortcut{"ctrl+n", "add"})
 		if slices.Contains(d.pins, row.path) {
-			keys = append(keys, shortcut{"ctrl+x", "unpin"})
+			keys = append(keys, shortcut{"ctrl+p", "unpin"})
 		}
-		keys = append(keys, shortcut{"ctrl+o", "conversations"})
+		keys = append(keys, shortcut{"ctrl+o", "chats"})
 	case conversationsTab:
 		keys = append(keys, shortcut{"ctrl+h/l", "agent"}, shortcut{"space", "read"}, shortcut{"/", "filter"})
 	case agentsTab:
 		keys = append(keys, shortcut{"ctrl+l", "read"})
 	}
 	if d.query == "" || d.tab == conversationsTab {
-		keys = append(keys, shortcut{"esc", "close"})
+		keys = append(keys, shortcut{"esc", "exit"})
 	}
 	if d.tab != projectsTab {
 		keys = append(keys, shortcut{"pgup/dn", "scroll"})
@@ -397,6 +409,8 @@ func (d *dashboard) footer(w int) string {
 		keys = []shortcut{{"enter", "pin project"}, {"esc", "cancel"}}
 	case d.removing:
 		keys = []shortcut{{"y", "unpin only"}, {"esc", "cancel"}}
+	case d.deleting != nil:
+		keys = []shortcut{{"type yes", d.input + "▏"}, {"enter", "delete · keep branch"}, {"esc", "cancel"}}
 	}
 	var footer strings.Builder
 	for i, k := range keys {

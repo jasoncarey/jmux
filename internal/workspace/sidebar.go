@@ -659,9 +659,7 @@ func (m *sideModel) run(action string) tea.Cmd {
 		case "rename":
 			err = tmux.Run("rename-session", "-t", n.sessionID, "--", name)
 		case "close", "remove":
-			if err = n.checkSession(action == "remove"); err == nil {
-				err = n.close(client, n.sessionID, action == "remove", sidebarCommand)
-			}
+			err = n.closeChecked(client, action == "remove")
 		default:
 			err = l.start(db, client, side)
 		}

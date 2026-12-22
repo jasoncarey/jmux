@@ -1102,11 +1102,93 @@ end
         self.popup_text("billing app", b"~/billing app\r")
         pins = self.home / "pins"
         self.wait(lambda: str(other) in pins.read_text())
-        self.popup_text("Unpin ", b"\x18")
+        self.popup_text("Unpin ", b"\x10")
         self.popup_text("Local pins", b"y")
         self.assertEqual(pins.read_text(), f"{self.repo}\n{self.home}/missing\n")
         self.assertTrue((other / ".git").exists())
         self.popup_text("all projects", b"\x0f")
+
+    def test_dashboard_close_session(self):
+        self.server()
+        tree = self.home / "refund checkout"
+        self.cmd("git", "worktree", "add", "-qb", "fix/refunds", str(tree), cwd=self.repo)
+        self.tmux("new-session", "-d", "-s", "root", "-c", str(self.repo))
+        self.tmux("new-session", "-d", "-s", "renamed", "-c", str(tree))
+        self.tmux("new-window", "-d", "-t", "renamed:", "-c", str(tree))
+        (tree / "unsaved").write_text("keep")
+        pins = self.home / "pins"
+        before = pins.read_text()
+        self.attach()
+        self.popup_text("No tracked agents", b"\x01g")
+        self.popup_text("fix/refunds", b"2")
+        self.popup_text("renamed", b"refunds")
+        self.popup_text("Closed", b"\x18")
+        self.assertEqual(set(self.tmux("list-sessions", "-F", "#{session_name}").splitlines()), {"desk", "root"})
+        self.assertEqual((tree / "unsaved").read_text(), "keep")
+        self.assertEqual(pins.read_text(), before)
+        self.popup_text("root", b"\x08")
+        self.popup_text("Closed", b"\x18")
+        self.assertEqual(self.tmux("list-sessions", "-F", "#{session_name}"), "desk")
+        self.assertEqual(pins.read_text(), before)
+
+    def test_dashboard_session_guards(self):
+        self.server()
+        tree = self.home / "checkout"
+        self.cmd("git", "worktree", "add", "-qb", "fix/refunds", str(tree), cwd=self.repo)
+        self.tmux("new-session", "-d", "-s", "main", "-c", str(self.repo))
+        self.tmux("new-session", "-d", "-s", "billing", "-c", str(tree))
+        self.attach()
+        self.tmux("switch-client", "-t", "main")
+        self.popup_text("No tracked agents", b"\x01g")
+        self.popup_text("fix/refunds", b"2")
+        self.popup_text("switch away", b"\x18")
+        self.popup_text("billing", b"\x0a")
+        self.popup_text("Delete worktree and close session", b"\x04")
+        self.tmux("kill-session", "-t", "billing")
+        self.tmux("new-session", "-d", "-s", "billing", "-c", str(tree))
+        self.popup_text("close billing first", b"yes\r")
+        self.assertTrue(tree.is_dir())
+        self.assertEqual(set(self.tmux("list-sessions", "-F", "#{session_name}").splitlines()),
+                         {"main", "desk", "billing"})
+
+    def test_dashboard_delete_worktree(self):
+        self.server()
+        tree = self.home / "refund checkout"
+        self.cmd("git", "worktree", "add", "-qb", "fix/refunds", str(tree), cwd=self.repo)
+        self.tmux("new-session", "-d", "-s", "billing", "-c", str(tree))
+        history = self.home / ".codex/sessions"
+        history.mkdir()
+        records = [
+            {"type": "session_meta", "payload": {"id": "refunds", "cwd": str(tree)}},
+            {"type": "response_item", "payload": {"type": "message", "role": "user", "content": "Refund history"}},
+        ]
+        saved = history / "rollout-refunds.jsonl"
+        saved.write_text("".join(json.dumps(r) + "\n" for r in records))
+        before = saved.read_bytes()
+        self.attach()
+        self.popup_text("No tracked agents", b"\x01g")
+        self.popup_text("fix/refunds", b"2")
+        self.popup_text("Select a linked worktree", b"\x04")
+        self.popup_text("billing", b"\x0a")
+        self.popup_text("Delete worktree and close session", b"\x04")
+        self.popup_text("Local pins", b"\x1b")
+        self.assertTrue(tree.is_dir())
+        dirty = tree / "keep"
+        dirty.write_text("local changes")
+        self.popup_text("Delete worktree", b"\x04")
+        self.popup_text("git:", b"yes\r")
+        self.assertEqual(dirty.read_text(), "local changes")
+        self.assertIn("billing", self.tmux("list-sessions", "-F", "#{session_name}"))
+        dirty.unlink()
+        self.popup_text("Delete worktree", b"\x04")
+        self.popup_text("Local pins", b"yes\r")
+        self.assertFalse(tree.exists())
+        self.assertEqual(self.tmux("list-sessions", "-F", "#{session_name}"), "desk")
+        self.cmd("git", "show-ref", "--verify", "refs/heads/fix/refunds", cwd=self.repo)
+        self.assertEqual(saved.read_bytes(), before)
+        self.popup_text("Refund history", b"3")
+        self.popup_text("original directory unavailable", b"\r")
+        self.assertFalse((self.home / "args-codex").exists())
 
     def test_dashboard_worktrees(self):
         self.server()

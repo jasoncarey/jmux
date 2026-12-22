@@ -111,6 +111,44 @@ func (d *dashboard) inProject(dir string) bool {
 	return path == d.project || d.trees[path].root == d.project
 }
 
+// Bind the action to the displayed session even if the live list changes
+// while the user is confirming a deletion.
+func (d *dashboard) projectTarget() sideNode {
+	row := d.current()
+	pane := projectPane(d.live, row.path)
+	target := item{path: row.path, session: pane.Name, root: row.parent, branch: row.title}
+	return sideNode{item: target, sessionID: pane.Session}
+}
+
+func (d *dashboard) closeProject(target sideNode, remove bool) {
+	if remove {
+		tree := worktrees([]string{target.root})[target.path]
+		if !tree.linked() || tree.root != target.root || tree.branch != target.branch {
+			d.notice = "Worktree changed · refresh and retry"
+			return
+		}
+	}
+	if err := target.closeChecked(d.client, remove); err != nil {
+		d.notice = err.Error()
+		return
+	}
+	if remove {
+		if slices.Contains(d.pins, target.path) {
+			if err := updatePin(target.path, true); err != nil {
+				d.notice = err.Error()
+			}
+		}
+		d.query = ""
+		d.loadProjects(target.root)
+	}
+	live, err := attention.Peek(d.db)
+	if err != nil {
+		d.notice = err.Error()
+		return
+	}
+	d.live = live
+}
+
 func (d *dashboard) editProject() {
 	path := d.current().path
 	if !d.removing {

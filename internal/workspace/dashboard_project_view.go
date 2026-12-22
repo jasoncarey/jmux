@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/charmbracelet/x/ansi"
-	"github.com/jasoncarey/jmux/internal/attention"
 )
 
 func (d *dashboard) projectLine(i, width int, mark string) string {
@@ -77,7 +76,7 @@ func (d *dashboard) projectBox(w, h int) []string {
 	if row.key == "" {
 		line(lavender, "Projects")
 		if d.query == "" {
-			line(label, "Press n to pin a Git checkout.")
+			line(label, "Press Ctrl-N to pin a Git checkout.")
 		}
 		return dashboardBox(card.lines, w, h, border)
 	}
@@ -91,7 +90,8 @@ func (d *dashboard) projectBox(w, h int) []string {
 	}
 	line(label, shortDir(row.path))
 	line(label, "")
-	session := projectSession(d.live, row.path)
+	pane := projectPane(d.live, row.path)
+	session := pane.Session
 	switch {
 	case row.bare():
 		field("State", mauve, "Bare repository")
@@ -100,13 +100,6 @@ func (d *dashboard) projectBox(w, h int) []string {
 		agent := cmp.Or(os.Getenv("JMUX_PROVIDER"), "claude")
 		field("On open", agentTint(agent), providerName(agent))
 	default:
-		var pane attention.Pane
-		for _, p := range d.live.Panes {
-			if p.Session == session {
-				pane = p
-				break
-			}
-		}
 		state := "● Open   ·   detached"
 		if pane.Attached {
 			state = "● Open   ·   attached"
