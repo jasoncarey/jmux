@@ -105,19 +105,25 @@ func (l Link) Capture(db *store.DB, provider, session, path string) error {
 	return err
 }
 
-func read(provider, path string) ([]byte, error) {
+func historyDir(provider string) (string, error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
-		return nil, err
+		return "", err
 	}
-	var dir string
 	switch provider {
 	case "claude":
-		dir = filepath.Join(cmp.Or(os.Getenv("CLAUDE_CONFIG_DIR"), filepath.Join(home, ".claude")), "projects")
+		return filepath.Join(cmp.Or(os.Getenv("CLAUDE_CONFIG_DIR"), filepath.Join(home, ".claude")), "projects"), nil
 	case "codex":
-		dir = filepath.Join(cmp.Or(os.Getenv("CODEX_HOME"), filepath.Join(home, ".codex")), "sessions")
+		return filepath.Join(cmp.Or(os.Getenv("CODEX_HOME"), filepath.Join(home, ".codex")), "sessions"), nil
 	default:
-		return nil, errors.New("unsupported transcript provider")
+		return "", errors.New("unsupported transcript provider")
+	}
+}
+
+func read(provider, path string) ([]byte, error) {
+	dir, err := historyDir(provider)
+	if err != nil {
+		return nil, err
 	}
 	name, err := filepath.Rel(dir, path)
 	if err != nil || !filepath.IsAbs(path) || !filepath.IsLocal(name) || filepath.Ext(name) != ".jsonl" {
