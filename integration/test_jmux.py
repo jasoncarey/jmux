@@ -1021,6 +1021,28 @@ end
             os.write(self.fd, b"\x01\t")
             self.wait(lambda index=index: self.tmux("list-clients", "-F", "#{window_index}") == index)
 
+    def test_picker_follows_codex(self):
+        self.server()
+        pane = self.tmux("new-window", "-dP", "-F", "#{pane_id}", "-t", "desk:",
+                         "-c", str(self.repo), "exec jmux run codex")
+        self.wait_ready(pane)
+        self.attach()
+        self.popup("no hook yet")
+        self.event(pane, "UserPromptSubmit", turn_id="first")
+        self.assertIn("Codex working", self.cmd("jmux", "list"))
+        self.popup_text("working")
+
+    def test_modal_follows_codex(self):
+        hooks = self.home / ".codex/hooks.json"
+        hooks.write_text(hooks.read_text().replace("$JMUX_RUN", "$FLEET_RUN"))
+        self.preview("modal")
+        pane = self.tmux("new-window", "-dP", "-F", "#{pane_id}", "-c", str(self.repo),
+                         str(self.home / "bin/modal/jmux"), "run", "codex")
+        self.wait_ready(pane)
+        self.popup_text("no hook yet", b"\x01f")
+        self.event(pane, "UserPromptSubmit", turn_id="first")
+        self.popup_text("working")
+
     def test_codex_hook_environment(self):
         hooks = self.home / ".codex/hooks.json"
         hooks.write_text(hooks.read_text().replace("$JMUX_RUN", "$FLEET_RUN"))

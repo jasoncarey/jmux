@@ -103,6 +103,15 @@ func discover(s attention.Snapshot, origin string) (map[string]item, error) {
 	return trees, nil
 }
 
+func sessionRuns(s attention.Snapshot) map[string][]attention.Run {
+	runs := map[string][]attention.Run{}
+	for _, r := range s.Runs {
+		name := s.Panes[r.Pane].Name
+		runs[name] = append(runs[name], r)
+	}
+	return runs
+}
+
 func combine(s attention.Snapshot, trees map[string]item) []item {
 	sessions := map[string]string{}
 	for _, p := range s.Panes {
@@ -110,11 +119,7 @@ func combine(s attention.Snapshot, trees map[string]item) []item {
 			sessions[p.Name] = canonical(p.Path)
 		}
 	}
-	runs := map[string][]attention.Run{}
-	for _, r := range s.Runs {
-		name := s.Panes[r.Pane].Name
-		runs[name] = append(runs[name], r)
-	}
+	runs := sessionRuns(s)
 	var items []item
 	for name, path := range sessions {
 		t := trees[path]

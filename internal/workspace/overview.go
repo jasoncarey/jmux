@@ -337,11 +337,7 @@ func tick() tea.Cmd { return tea.Tick(2*time.Second, func(time.Time) tea.Msg { r
 
 func (o *overview) updateRuns(s attention.Snapshot) {
 	o.panes = s.Panes
-	bySession := map[string][]attention.Run{}
-	for _, r := range s.Runs {
-		name := s.Panes[r.Pane].Name
-		bySession[name] = append(bySession[name], r)
-	}
+	bySession := sessionRuns(s)
 	for _, entries := range [][]entry{o.all, o.rows} {
 		for j, e := range entries {
 			entries[j].runs = bySession[e.session]

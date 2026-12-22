@@ -35,7 +35,7 @@ func (r Run) rank() int {
 		return 1
 	case "working", "running":
 		return 3
-	case "unconfirmed":
+	case "idle", "interrupted":
 		return 4
 	}
 	return 5
@@ -56,9 +56,9 @@ func (r Run) Compare(other Run) int {
 	return cmp.Or(cmp.Compare(r.rank(), other.rank()), cmp.Compare(r.stamp(), other.stamp()))
 }
 
-// WaitingForFirstHook accounts for Codex opening its composer before sending SessionStart.
+// WaitingForFirstHook includes restored Codex runs with a prefilled conversation ID.
 func (r Run) WaitingForFirstHook() bool {
-	return r.Provider == "codex" && r.State == "unconfirmed" && r.Conversation == ""
+	return r.Provider == "codex" && r.State == "unconfirmed"
 }
 
 func (r Run) StateLabel() string {
