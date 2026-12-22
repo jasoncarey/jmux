@@ -27,6 +27,7 @@ const usage = `jmux · Git worktrees and coding agents in tmux
   jmux [picker]                     open workspace picker
   jmux sidebar [--new]              focus sidebar or launch a session
   jmux overview                     full-screen workspace preview inside tmux
+  jmux dashboard                    monitor agents and resume local conversations
   jmux list | status                list workspaces or print pending counts
   jmux next | ack                   visit next action or dismiss current item
   jmux new BRANCH                   create a workspace from this repo
@@ -65,7 +66,9 @@ func run(args []string) (int, error) {
 		}
 		return 0, err
 	case "overview":
-		return 0, workspace.ShowOverview()
+		return 0, workspace.ShowPopup("__overview")
+	case "dashboard":
+		return 0, workspace.ShowPopup("__dashboard")
 	case "__supervise":
 		return check.Supervise(args), nil
 	case "review":
@@ -127,7 +130,7 @@ func dispatch(db *store.DB, cmd string, args []string) (int, error) {
 		return 0, workspace.Controller(db, origin, args)
 	case "__sidebar_popup":
 		return 0, workspace.SidebarPopup(db, origin, args)
-	case "picker", "new", "__overview":
+	case "picker", "new", "__overview", "__dashboard":
 		client, err := tmux.ClientName()
 		if err != nil {
 			return 1, err
@@ -140,6 +143,9 @@ func dispatch(db *store.DB, cmd string, args []string) (int, error) {
 		}
 		if cmd == "__overview" {
 			return 0, workspace.Overview(db, client, origin)
+		}
+		if cmd == "__dashboard" {
+			return 0, workspace.Dashboard(db, client)
 		}
 		if path, err := tmux.Output("display-message", "-p", "-c", client, "#{pane_current_path}"); err == nil && path != "" {
 			origin = path

@@ -1,0 +1,63 @@
+package transcript
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestNativeHistory(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("CODEX_HOME", home)
+	t.Setenv("CLAUDE_CONFIG_DIR", home)
+	write := func(name, body string) {
+		path := filepath.Join(home, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(body), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const claude = `{"type":"user","cwd":"/api","sessionId":"a","message":{"content":"Fix totals"}}
+{"type":"user","message":{"content":[{"type":"tool_result","content":"secret"}]}}
+{"type":"assistant","message":{"content":[{"type":"thinking","text":"hidden"},{"type":"text","text":"Done"}]}}
+`
+	const codex = `{"type":"session_meta","payload":{"id":"b","cwd":"/web","originator":"codex-tui"}}
+{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"<environment_context>info"}]}}
+{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Review totals"}]}}
+`
+	write("projects/-api/a.jsonl", claude)
+	write("projects/-api/a/subagents/agent-child.jsonl", claude)
+	write("projects/-api/run.jsonl", strings.Replace(claude, `"cwd"`, `"entrypoint":"sdk-cli","cwd"`, 1))
+	write("sessions/2026/12/rollout-b.jsonl", codex+strings.Repeat("x", 9<<20)+"\n"+`{"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Looks good"}]}}
+{"partial":`)
+	write("sessions/child.jsonl", strings.Replace(codex, `"id":"b"`, `"id":"c","source":{"subagent":{}}`, 1))
+	write("sessions/exec.jsonl", strings.Replace(codex, "codex-tui", "codex_exec", 1))
+	if err := os.Symlink(filepath.Join(home, "projects/-api/a.jsonl"), filepath.Join(home, "projects/link.jsonl")); err != nil {
+		t.Fatal(err)
+	}
+	list, err := History()
+	if err != nil || len(list) != 2 {
+		t.Fatalf("%+v %v", list, err)
+	}
+	for _, c := range list {
+		msgs, err := c.Messages()
+		if err != nil || len(msgs) != 2 || msgs[0].Text != c.Title || msgs[1].Role != "assistant" {
+			t.Fatal(msgs, err)
+		}
+		switch c.Provider {
+		case "codex":
+			if c.ID != "b" || c.Directory != "/web" || c.Title != "Review totals" || msgs[1].Text != "Looks good" {
+				t.Fatal(c, msgs)
+			}
+		case "claude":
+			if c.ID != "a" || c.Directory != "/api" || c.Title != "Fix totals" || msgs[1].Text != "Done" {
+				t.Fatal(c, msgs)
+			}
+		default:
+			t.Fatal(c)
+		}
+	}
+}

@@ -1021,6 +1021,57 @@ end
             os.write(self.fd, b"\x01\t")
             self.wait(lambda index=index: self.tmux("list-clients", "-F", "#{window_index}") == index)
 
+    def test_dashboard(self):
+        self.server()
+        self.attach()
+        pane = self.tmux("new-session", "-dP", "-F", "#{pane_id}", "-s", "billing",
+                         "-c", str(self.repo), "exec jmux run codex")
+        self.wait_ready(pane)
+        self.event(pane, "UserPromptSubmit", session_id="live")
+        sessions = self.home / ".codex/sessions"
+        sessions.mkdir()
+        for name in ("live", "past"):
+            meta = {"id": name, "cwd": str(self.repo)}
+            message = {"type": "message", "role": "user", "content": [{"type": "input_text", "text": name + " totals"}]}
+            records = [{"type": "session_meta", "payload": meta}, {"type": "response_item", "payload": message}]
+            (sessions / f"rollout-{name}.jsonl").write_text("".join(json.dumps(x) + "\n" for x in records))
+        self.popup_text("billing", b"jmux dashboard\r")
+        self.popup_text("past totals", b"2")
+        os.write(self.fd, b"/live\r\r")
+        self.wait(lambda: self.tmux("list-clients", "-F", "#{pane_id}") == pane)
+        self.assertEqual(len(self.tmux("list-panes", "-a").splitlines()), 2)
+        self.tmux("switch-client", "-t", "desk")
+        self.popup_text("billing", b"jmux dashboard\r")
+        self.popup_text("past totals", b"2")
+        os.write(self.fd, b"/past\r\r")
+        args = self.home / "args-codex"
+        self.wait(args.exists)
+        self.assertEqual(json.loads(args.read_text()), ["resume", "past"])
+        self.assertEqual(self.tmux("list-clients", "-F", "#{session_name} #{pane_current_path}"),
+                         f"billing {self.repo}")
+        self.assertIn("Codex working", self.cmd("jmux", "list"))
+
+    def test_dashboard_resume_without_workspace(self):
+        self.server()
+        self.attach()
+        projects = self.home / ".claude/projects/-api"
+        projects.mkdir(parents=True)
+        source = projects / "saved.jsonl"
+        record = {"type": "user", "message": {"content": "Investigate rounding"},
+                  "sessionId": "saved", "cwd": str(self.repo)}
+        source.write_text(json.dumps(record) + "\n")
+        self.popup_text("No tracked agents", b"jmux dashboard\r")
+        self.popup_text("Investigate rounding", b"2")
+        moved = self.home / "moved"
+        self.repo.rename(moved)
+        self.popup_text("original directory unavailable", b"\r")
+        self.assertFalse((self.home / "args-claude").exists())
+        moved.rename(self.repo)
+        os.write(self.fd, b"\r")
+        self.wait_ready_after_launch("api")
+        self.assertEqual(json.loads((self.home / "args-claude").read_text()), ["--resume", "saved"])
+        self.assertEqual(self.cmd("jmux", "transcript", "list", cwd=self.repo), "")
+
     def test_picker_follows_codex(self):
         self.server()
         pane = self.tmux("new-window", "-dP", "-F", "#{pane_id}", "-t", "desk:",

@@ -26,13 +26,17 @@ func Supported(name string) bool {
 
 var conversationID = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$`)
 
+func CanResume(name, id string) bool {
+	return Supported(name) && conversationID.MatchString(id)
+}
+
 func Launch(db *store.DB, args []string) (err error) {
 	pane, server := os.Getenv("TMUX_PANE"), tmux.ServerID()
 	var archive transcript.Link
 	var assignment string
 	var resume string
 	if len(args) > 0 && args[0] == "--resume-id" {
-		if len(args) != 3 || !conversationID.MatchString(args[1]) || !Supported(args[2]) {
+		if len(args) != 3 || !CanResume(args[2], args[1]) {
 			return errors.New("expected a saved conversation ID and provider")
 		}
 		resume = args[1]

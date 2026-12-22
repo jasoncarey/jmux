@@ -14,11 +14,13 @@ type Pane struct {
 	Active                       bool
 	focused                      bool
 	HasReview                    bool
+	Reviewer                     bool
 }
 
 type Run struct {
 	ID, Pane, Provider, State, Command string
 	Conversation                       string
+	Reviewer                           bool
 	worker                             string
 	pid                                int
 	Changed, Seen                      float64

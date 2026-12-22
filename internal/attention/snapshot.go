@@ -24,15 +24,15 @@ func snapshot(db *store.DB, update bool) (Snapshot, error) {
 	s := Snapshot{Panes: map[string]Pane{}}
 	const format = "#{pid}\t#{pane_id}\t#{pane_dead}\t#{session_attached}\t#{window_active}\t#{pane_active}\t" +
 		"#{session_name}\t#{?@jmux_findings,1,0}\t#{session_id}\t#{window_index}\t#{pane_index}\t" +
-		"#{pane_current_command}\t#{?automatic-rename,,#{window_name}}\t#{session_path}"
+		"#{pane_current_command}\t#{?automatic-rename,,#{window_name}}\t#{@jmux_role}\t#{session_path}"
 	data, err := tmux.Output("list-panes", "-a", "-F", format)
 	if err != nil {
 		return s, err
 	}
 	server := ""
 	for line := range strings.SplitSeq(data, "\n") {
-		f := strings.SplitN(line, "\t", 14)
-		if len(f) != 14 || f[2] != "0" {
+		f := strings.SplitN(line, "\t", 15)
+		if len(f) != 15 || f[2] != "0" {
 			continue
 		}
 		server = f[0]
@@ -40,7 +40,7 @@ func snapshot(db *store.DB, update bool) (Snapshot, error) {
 		index, _ := strconv.Atoi(f[10])
 		active := f[4] == "1" && f[5] == "1"
 		s.Panes[f[1]] = Pane{
-			Name: f[6], Path: f[13], Active: active, focused: f[3] != "0" && active, HasReview: f[7] == "1",
+			Name: f[6], Path: f[14], Active: active, focused: f[3] != "0" && active, HasReview: f[7] == "1", Reviewer: f[13] == "reviewer",
 			Session: f[8], WindowIndex: windowIndex, Index: index, Command: f[11], WindowName: f[12],
 		}
 	}
@@ -77,6 +77,7 @@ func snapshot(db *store.DB, update bool) (Snapshot, error) {
 		if update && r.State == "permission" && store.Now()-r.Changed < 1 {
 			r.State = "working"
 		}
+		r.Reviewer = r.Reviewer || p.Reviewer
 		s.Runs = append(s.Runs, r)
 	}
 	slices.SortStableFunc(s.Runs, Run.Compare)
@@ -84,7 +85,8 @@ func snapshot(db *store.DB, update bool) (Snapshot, error) {
 }
 
 func serverRuns(db *store.DB, server string) ([]Run, error) {
-	rows, err := db.Query(`SELECT id,pane,provider,pid,state,changed,seen,ifnull(command,''),ifnull(worker,''),ifnull(conversation,'')
+	rows, err := db.Query(`SELECT id,pane,provider,pid,state,changed,seen,ifnull(command,''),ifnull(worker,''),ifnull(conversation,''),
+ id IN (SELECT reviewer FROM delegations WHERE reviewer<>'')
  FROM runs LEFT JOIN check_workers ON run_id=id WHERE server=? AND dismissed=0`, server)
 	if err != nil {
 		return nil, err
@@ -93,7 +95,7 @@ func serverRuns(db *store.DB, server string) ([]Run, error) {
 	var runs []Run
 	for rows.Next() {
 		var r Run
-		if err = rows.Scan(&r.ID, &r.Pane, &r.Provider, &r.pid, &r.State, &r.Changed, &r.Seen, &r.Command, &r.worker, &r.Conversation); err != nil {
+		if err = rows.Scan(&r.ID, &r.Pane, &r.Provider, &r.pid, &r.State, &r.Changed, &r.Seen, &r.Command, &r.worker, &r.Conversation, &r.Reviewer); err != nil {
 			return nil, err
 		}
 		runs = append(runs, r)

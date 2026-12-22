@@ -21,7 +21,7 @@ import (
 	"github.com/jasoncarey/jmux/internal/tmux"
 )
 
-func ShowOverview() error {
+func ShowPopup(mode string) error {
 	exe, err := os.Executable()
 	if err != nil {
 		return err
@@ -31,15 +31,15 @@ func ShowOverview() error {
 		return err
 	}
 	if client == "" {
-		return errors.New("run overview inside an attached tmux client")
+		return errors.New("run inside an attached tmux client")
 	}
 	args := []string{"display-popup", "-c", client, "-B", "-EE", "-d", "#{pane_current_path}", "-w", "100%", "-h", "100%", "-e", "JMUX_CLIENT=" + client}
-	for _, key := range []string{"JMUX_PROVIDER", "JMUX_PINS", "JMUX_WORKTREE", "JMUX_STATE_DIR", "JMUX_LEGACY_HOOKS"} {
+	for _, key := range []string{"JMUX_PROVIDER", "JMUX_PINS", "JMUX_WORKTREE", "JMUX_STATE_DIR", "JMUX_LEGACY_HOOKS", "CODEX_HOME", "CLAUDE_CONFIG_DIR"} {
 		if value, ok := os.LookupEnv(key); ok {
 			args = append(args, "-e", key+"="+value)
 		}
 	}
-	return command.Interactive("tmux", append(args, exe, "__overview")...)
+	return command.Interactive("tmux", append(args, exe, mode)...)
 }
 
 type entry struct {
