@@ -1035,14 +1035,16 @@ end
             message = {"type": "message", "role": "user", "content": [{"type": "input_text", "text": name + " totals"}]}
             records = [{"type": "session_meta", "payload": meta}, {"type": "response_item", "payload": message}]
             (sessions / f"rollout-{name}.jsonl").write_text("".join(json.dumps(x) + "\n" for x in records))
-        self.popup_text("billing", b"jmux dashboard\r")
-        self.popup_text("past totals", b"2")
+        self.popup_text("live totals", b"jmux dashboard\r")
+        self.popup_text("back", b" ")
+        self.popup_text("billing", b" ")
+        self.popup_text("past totals", b"3")
+        self.assertFalse((self.home / "args-codex").exists())
         os.write(self.fd, b"/live\r\r")
         self.wait(lambda: self.tmux("list-clients", "-F", "#{pane_id}") == pane)
         self.assertEqual(len(self.tmux("list-panes", "-a").splitlines()), 2)
-        self.tmux("switch-client", "-t", "desk")
-        self.popup_text("billing", b"jmux dashboard\r")
-        self.popup_text("past totals", b"2")
+        self.popup_text("billing", b"\x01g")
+        self.popup_text("past totals", b"3")
         os.write(self.fd, b"/past\r\r")
         args = self.home / "args-codex"
         self.wait(args.exists)
@@ -1050,6 +1052,22 @@ end
         self.assertEqual(self.tmux("list-clients", "-F", "#{session_name} #{pane_current_path}"),
                          f"billing {self.repo}")
         self.assertIn("Codex working", self.cmd("jmux", "list"))
+
+    def test_dashboard_projects(self):
+        self.preview("modal")
+        other = self.home / "billing app"
+        self.cmd("git", "init", "-q", str(other))
+        self.popup_text("No tracked agents", b"\x01g")
+        self.popup_text("Local pins", b"2")
+        self.popup_text("Git path", b"n")
+        self.popup_text("billing app", b"~/billing app\r")
+        pins = self.home / "pins"
+        self.wait(lambda: str(other) in pins.read_text())
+        self.popup_text("Unpin ", b"x")
+        self.popup_text("Local pins", b"y")
+        self.assertEqual(pins.read_text(), f"{self.repo}\n{self.home}/missing\n")
+        self.assertTrue((other / ".git").exists())
+        self.popup_text("all projects", b"c")
 
     def test_dashboard_resume_without_workspace(self):
         self.server()
@@ -1061,7 +1079,7 @@ end
                   "sessionId": "saved", "cwd": str(self.repo)}
         source.write_text(json.dumps(record) + "\n")
         self.popup_text("No tracked agents", b"jmux dashboard\r")
-        self.popup_text("Investigate rounding", b"2")
+        self.popup_text("Investigate rounding", b"3")
         moved = self.home / "moved"
         self.repo.rename(moved)
         self.popup_text("original directory unavailable", b"\r")

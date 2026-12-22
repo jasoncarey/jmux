@@ -43,6 +43,9 @@ func TestNativeHistory(t *testing.T) {
 		t.Fatalf("%+v %v", list, err)
 	}
 	for _, c := range list {
+		if live, ok := Live(c.Provider, c.ID, Conversation{}); !ok || live != c {
+			t.Fatalf("wanted %+v, got %+v", c, live)
+		}
 		msgs, err := c.Messages()
 		if err != nil || len(msgs) != 2 || msgs[0].Text != c.Title || msgs[1].Role != "assistant" {
 			t.Fatal(msgs, err)
@@ -59,5 +62,9 @@ func TestNativeHistory(t *testing.T) {
 		default:
 			t.Fatal(c)
 		}
+	}
+	write("sessions/rollout-other.jsonl", codex)
+	if _, ok := Live("codex", "other", Conversation{}); ok {
+		t.Fatal("trusted a filename over its conversation ID")
 	}
 }

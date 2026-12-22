@@ -43,27 +43,8 @@ func History() ([]Conversation, error) {
 			warning = err
 			continue
 		}
-		err = fs.WalkDir(root.FS(), ".", func(name string, d fs.DirEntry, err error) error {
-			if err != nil {
-				warning = err
-				return nil
-			}
-			if d.IsDir() && d.Name() == "subagents" {
-				return fs.SkipDir
-			}
-			if !d.Type().IsRegular() || !strings.HasSuffix(name, ".jsonl") || strings.HasPrefix(d.Name(), "agent-") {
-				return nil
-			}
-			c := Conversation{Provider: app, file: name}
-			if err := c.scan(root, nil); err != nil {
-				warning = err
-				return nil
-			}
-			if c.ID != "" && c.Title != "" {
-				list = append(list, c)
-			}
-			return nil
-		})
+		threads, err := scanHistory(root, app, "")
+		list = append(list, threads...)
 		cleanup.Close(root)
 		if err != nil {
 			warning = err
@@ -71,6 +52,71 @@ func History() ([]Conversation, error) {
 	}
 	slices.SortStableFunc(list, func(a, b Conversation) int { return b.Updated.Compare(a.Updated) })
 	return list, warning
+}
+
+func scanHistory(root *os.Root, app, id string) ([]Conversation, error) {
+	var list []Conversation
+	var warning error
+	err := fs.WalkDir(root.FS(), ".", func(name string, d fs.DirEntry, err error) error {
+		if err != nil {
+			warning = err
+			return nil
+		}
+		if d.IsDir() && d.Name() == "subagents" {
+			return fs.SkipDir
+		}
+		if !d.Type().IsRegular() || !strings.HasSuffix(name, ".jsonl") || strings.HasPrefix(d.Name(), "agent-") {
+			return nil
+		}
+		if id != "" {
+			match := d.Name() == id+".jsonl" || (app == "codex" && strings.HasSuffix(d.Name(), "-"+id+".jsonl"))
+			if !match {
+				return nil
+			}
+		}
+		c := Conversation{Provider: app, file: name}
+		if err := c.scan(root, nil); err != nil {
+			warning = err
+			return nil
+		}
+		if c.ID != "" && c.Title != "" && (id == "" || c.ID == id) {
+			list = append(list, c)
+			if id != "" {
+				return fs.SkipAll
+			}
+		}
+		return nil
+	})
+	return list, errors.Join(warning, err)
+}
+
+// Live finds the thread identified by the pane's hook. Never guess by working
+// directory, which the implementer and reviewer often share.
+func Live(app, id string, previous Conversation) (Conversation, bool) {
+	dir, err := historyDir(app)
+	if err != nil || id == "" {
+		return Conversation{}, false
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return Conversation{}, false
+	}
+	defer cleanup.Close(root)
+	if previous.Provider == app && previous.ID == id {
+		if info, err := root.Lstat(previous.file); err == nil && info.Mode().IsRegular() {
+			if info.ModTime().Equal(previous.Updated) {
+				return previous, true
+			}
+			c := Conversation{Provider: app, file: previous.file}
+			err := c.scan(root, nil)
+			return c, err == nil && c.ID == id && c.Title != ""
+		}
+	}
+	list, _ := scanHistory(root, app, id)
+	if len(list) == 0 {
+		return Conversation{}, false
+	}
+	return list[0], true
 }
 
 func (c Conversation) Messages() ([]Message, error) {

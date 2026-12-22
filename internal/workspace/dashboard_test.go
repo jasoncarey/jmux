@@ -1,6 +1,8 @@
 package workspace
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -41,7 +43,7 @@ func TestDashboardAgentOrderAndSelection(t *testing.T) {
 }
 
 func TestDashboardLayout(t *testing.T) {
-	d := dashboard{history: true, conversations: []transcript.Conversation{{Provider: "codex", Title: "Fix 税 totals", Directory: "/code/api", ID: "demo"}}}
+	d := dashboard{tab: conversationsTab, conversations: []transcript.Conversation{{Provider: "codex", Title: "Fix 税 totals", Directory: "/code/api", ID: "demo"}}}
 	d.filter("")
 	d.preview.messages = []transcript.Message{{Role: "user", Text: "first turn\x1b]52;c;hidden\a"}, {Role: "assistant", Text: strings.Repeat("line\n", 60) + "last turn"}}
 	for _, size := range [][2]int{{34, 16}, {56, 19}, {80, 24}, {136, 36}} {
@@ -72,5 +74,79 @@ func TestResumedCodexAwaitsHook(t *testing.T) {
 	r := attention.Run{Provider: "codex", State: "unconfirmed", Conversation: "saved"}
 	if !r.WaitingForFirstHook() || r.Pending() {
 		t.Fatal(r.Detail())
+	}
+}
+
+func TestDashboardReading(t *testing.T) {
+	const link = "https://github.com/example/api/blob/0123456789/src/billing/total.ts#L72"
+	d := dashboard{width: 112, height: 24, rows: []dashboardRow{{key: "main", app: "codex", title: "api", path: "/api", run: attention.Run{Pane: "%5", State: "idle", Changed: 1700000000}}}}
+	d.preview.messages = []transcript.Message{
+		{Role: "user", Text: "Has the fix landed?"},
+		{Role: "assistant", Text: "Yes, [#8542](https://github.com/example/api/pull/8542) has merged.\n\nSee " + link + " for details."},
+	}
+	screen := ansi.Strip(d.View().Content)
+	if !strings.Contains(screen, "total.ts:72") || !strings.Contains(screen, "Yes, #8542") || strings.Contains(screen, "https:") {
+		t.Fatal(screen)
+	}
+	d.key(tea.KeyPressMsg{Code: tea.KeySpace})
+	if !strings.Contains(ansi.Strip(d.View().Content), link) {
+		t.Fatal("reader lost original link")
+	}
+	d.key(tea.KeyPressMsg{Code: tea.KeyEsc})
+	if d.reading {
+		t.Fatal("Esc did not return to the list")
+	}
+}
+
+func TestDashboardSizes(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	for _, tab := range []int{agentsTab, projectsTab, conversationsTab} {
+		d := dashboard{tab: tab, rows: []dashboardRow{{key: "x", app: "claude", title: "fix 税", path: "/api"}}}
+		for _, size := range [][2]int{{34, 16}, {51, 20}, {52, 20}, {79, 21}, {80, 16}, {98, 24}, {150, 43}} {
+			d.width, d.height = size[0], size[1]
+			lines := strings.Split(ansi.Strip(d.View().Content), "\n")
+			if len(lines) != d.height {
+				t.Fatal(size, lines)
+			}
+			for _, line := range lines {
+				if ansi.StringWidth(line) != d.width {
+					t.Fatalf("%d %v width %d: %q", tab, size, ansi.StringWidth(line), line)
+				}
+			}
+		}
+	}
+}
+
+func TestDashboardPins(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	file := filepath.Join(home, "pins.local")
+	link := filepath.Join(home, "pins")
+	t.Setenv("JMUX_PINS", link)
+	if err := os.Symlink(file, link); err != nil {
+		t.Fatal(err)
+	}
+	const original = "# keep\n~/app # project\n~/other"
+	if err := os.WriteFile(file, []byte(original), 0600); err != nil {
+		t.Fatal(err)
+	}
+	app := filepath.Join(home, "app")
+	if err := updatePin(app, false); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(file); err != nil || string(data) != original {
+		t.Fatal(string(data), err)
+	}
+	if err := updatePin(app, true); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(file); err != nil || string(data) != "# keep\n~/other" {
+		t.Fatal(string(data), err)
+	}
+	if err := updatePin(app, false); err != nil {
+		t.Fatal(err)
+	}
+	if paths, err := pinnedPaths(); err != nil || len(paths) != 2 || paths[1] != app {
+		t.Fatal(paths, err)
 	}
 }

@@ -27,22 +27,35 @@ type dashboardRow struct {
 	conversation          transcript.Conversation
 }
 
+const (
+	agentsTab = iota
+	projectsTab
+	conversationsTab
+)
+
 type dashboard struct {
 	db                           *store.DB
 	client                       string
 	live                         attention.Snapshot
-	history, searching, loading  bool
+	tab                          int
+	searching, loading, reading  bool
+	adding, removing             bool
+	input, project               string
+	pins                         []string
 	conversations                []transcript.Conversation
 	query, notice                string
 	rows                         []dashboardRow
 	width, height, index, offset int
 	preview                      dashboardPreview
+	inspecting                   bool
 	generation                   int
 }
 
 type dashboardPreview struct {
+	expanded   bool
 	generation int
 	screen     string
+	thread     transcript.Conversation
 	messages   []transcript.Message
 	err        error
 	width      int
@@ -87,11 +100,19 @@ func (d *dashboard) addRow(r dashboardRow) {
 func (d *dashboard) filter(keep string) {
 	d.rows = nil
 	d.index = 0
-	if d.history {
+	switch d.tab {
+	case projectsTab:
+		for _, path := range d.pins {
+			d.addRow(dashboardRow{key: path, title: filepath.Base(path), path: path})
+		}
+	case conversationsTab:
 		for _, c := range d.conversations {
+			if d.project != "" && c.Directory != d.project && canonical(c.Directory) != d.project {
+				continue
+			}
 			d.addRow(dashboardRow{key: c.Provider + "/" + c.ID, title: c.Title, path: c.Directory, app: c.Provider, conversation: c})
 		}
-	} else {
+	default:
 		d.addAgents()
 	}
 	for i, r := range d.rows {
@@ -134,19 +155,36 @@ func (d *dashboard) inspect(reset bool) tea.Cmd {
 	}
 	d.generation++
 	row, gen := d.current(), d.generation
-	if row.key == "" {
+	d.inspecting = false
+	if d.tab == projectsTab || row.key == "" {
+		d.reading = false
 		return nil
 	}
+	d.inspecting = true
+	previous := d.preview
 	return func() tea.Msg {
 		p := dashboardPreview{generation: gen}
-		if row.run.Pane != "" {
-			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-			defer cancel()
-			p.screen, p.err = command.LimitedOutput(ctx, 256<<10, "tmux", "capture-pane", "-p", "-J", "-S", "-200", "-t", row.run.Pane)
-			p.screen = strings.TrimSpace(p.screen)
-		} else {
+		if row.run.Pane == "" {
 			p.messages, p.err = row.conversation.Messages()
+			return p
 		}
+		// Approval prompts live in the terminal and may not be in the transcript.
+		if row.run.State != "permission" && row.run.State != "failed" {
+			if c, ok := transcript.Live(row.app, row.run.Conversation, previous.thread); ok {
+				if previous.thread == c {
+					previous.generation = gen
+					return previous
+				}
+				if messages, err := c.Messages(); err == nil && len(messages) > 0 {
+					p.thread, p.messages = c, messages
+					return p
+				}
+			}
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		p.screen, p.err = command.LimitedOutput(ctx, 256<<10, "tmux", "capture-pane", "-p", "-J", "-S", "-200", "-t", row.run.Pane)
+		p.screen = strings.TrimSpace(p.screen)
 		return p
 	}
 }
@@ -173,18 +211,23 @@ func (d *dashboard) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return d, next
 		}
 		d.live = k.snapshot
-		if !d.history {
-			key := d.current().key
-			d.filter(key)
-			if d.current().key != key || d.offset == 0 {
-				return d, tea.Batch(next, d.inspect(d.current().key != key))
+		if d.tab == agentsTab {
+			before := d.current()
+			d.filter(before.key)
+			after := d.current()
+			changed := before.key != after.key || before.run.Conversation != after.run.Conversation
+			if changed || (after.run.State == "permission" && before.run.State != "permission") {
+				return d, tea.Batch(next, d.inspect(true))
+			}
+			if d.offset == 0 && !d.inspecting {
+				return d, tea.Batch(next, d.inspect(false))
 			}
 		}
 		return d, next
 	case historyMsg:
 		d.loading = false
 		d.conversations = k.list
-		if d.history {
+		if d.tab == conversationsTab {
 			if k.err != nil {
 				d.notice = "Some history unavailable · " + k.err.Error()
 			}
@@ -194,11 +237,14 @@ func (d *dashboard) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case dashboardPreview:
 		if k.generation == d.generation {
 			d.preview = k
+			d.inspecting = false
 		}
 	case tea.KeyPressMsg:
 		return d, d.key(k)
 	case tea.PasteMsg:
-		if d.searching {
+		if d.adding {
+			d.input += clean(k.Content)
+		} else if d.searching {
 			d.query += clean(k.Content)
 			d.filter("")
 			return d, d.inspect(true)
@@ -213,6 +259,29 @@ func (d *dashboard) key(k tea.KeyPressMsg) tea.Cmd {
 		return tea.Quit
 	}
 	d.notice = ""
+	if d.removing {
+		if key == "y" {
+			d.editProject()
+		} else {
+			d.removing = false
+		}
+		return nil
+	}
+	if d.adding {
+		switch key {
+		case "esc":
+			d.adding = false
+		case "enter":
+			d.editProject()
+		case "backspace":
+			d.input = back(d.input)
+		case "ctrl+u":
+			d.input = ""
+		default:
+			d.input += k.Text
+		}
+		return nil
+	}
 	if d.searching {
 		switch key {
 		case "esc":
@@ -231,19 +300,71 @@ func (d *dashboard) key(k tea.KeyPressMsg) tea.Cmd {
 		d.filter("")
 		return d.inspect(true)
 	}
+	if d.reading {
+		switch key {
+		case "esc", "space", "q":
+			d.reading = false
+			return nil
+		case "up", "k", "down", "j":
+			width, height := d.previewSize()
+			limit := max(0, len(d.previewLines(width))-height)
+			if key == "up" || key == "k" {
+				d.offset = min(limit, d.offset+1)
+			} else {
+				d.offset = max(0, d.offset-1)
+			}
+			return nil
+		}
+	}
 	switch key {
 	case "esc", "q":
 		return tea.Quit
-	case "1", "2", "tab", "shift+tab":
-		d.history = key == "2" || (key != "1" && !d.history)
-		d.query = ""
-		d.filter("")
-		if d.history {
+	case "1", "2", "3", "tab", "shift+tab", "c":
+		tab := d.tab
+		project := ""
+		switch key {
+		case "c":
+			if d.tab != projectsTab || d.current().path == "" {
+				return nil
+			}
+			project = d.current().path
+			tab = conversationsTab
+		case "tab":
+			tab = (tab + 1) % 3
+		case "shift+tab":
+			tab = (tab + 2) % 3
+		default:
+			tab = int(key[0] - '1')
+		}
+		d.query, d.project, d.tab, d.reading = "", project, tab, false
+		if tab == projectsTab {
+			d.loadProjects("")
+		} else {
+			d.filter("")
+		}
+		if tab == conversationsTab {
 			return tea.Batch(d.inspect(true), d.loadHistory())
 		}
+	case "space":
+		if d.tab != projectsTab && d.current().key != "" {
+			d.reading = true
+		}
+		return nil
+	case "n":
+		if d.tab == projectsTab {
+			d.input = ""
+			d.adding = true
+		}
+		return nil
+	case "x":
+		d.removing = d.tab == projectsTab && d.current().key != ""
+		return nil
 	case "r":
-		if d.history {
+		if d.tab == conversationsTab {
 			return d.loadHistory()
+		}
+		if d.tab == projectsTab {
+			d.loadProjects(d.current().key)
 		}
 	case "/":
 		d.searching = true
@@ -283,6 +404,12 @@ func (d *dashboard) open(row dashboardRow) error {
 	if err != nil {
 		return err
 	}
+	if d.tab == projectsTab {
+		if session := projectSession(s, row.path); session != "" {
+			return tmux.Run("switch-client", "-c", d.client, "-t", session)
+		}
+		return Open(row.path, "", d.client)
+	}
 	for _, r := range s.Runs {
 		if r.Command != "" || r.Provider != row.app {
 			continue
@@ -314,12 +441,7 @@ func (d *dashboard) resume(c transcript.Conversation, s attention.Snapshot) erro
 	}
 	path := canonical(c.Directory)
 	// Reuse a matching workspace. Never replace a running pane.
-	session := ""
-	for _, p := range s.Panes {
-		if canonical(p.Path) == path && (session == "" || p.Session < session) {
-			session = p.Session
-		}
-	}
+	session := projectSession(s, path)
 	args := []string{"new-window", "-d", "-t", session + ":"}
 	if session == "" {
 		name, err := sessionName(path, path)
@@ -339,4 +461,14 @@ func (d *dashboard) resume(c transcript.Conversation, s attention.Snapshot) erro
 		return err
 	}
 	return tmux.Run("switch-client", "-c", d.client, "-t", pane, ";", "select-pane", "-t", pane)
+}
+
+func projectSession(s attention.Snapshot, path string) string {
+	session := ""
+	for _, p := range s.Panes {
+		if canonical(p.Path) == path && (session == "" || p.Session < session) {
+			session = p.Session
+		}
+	}
+	return session
 }

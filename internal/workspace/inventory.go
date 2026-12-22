@@ -58,6 +58,18 @@ func pinsLocation(home string) string {
 	return cmp.Or(os.Getenv("JMUX_PINS"), filepath.Join(config, "jmux/pins"))
 }
 
+func pinPath(home, line string) string {
+	path, _, _ := strings.Cut(line, "#")
+	path = strings.TrimSpace(path)
+	if strings.HasPrefix(path, "~/") {
+		path = filepath.Join(home, path[2:])
+	}
+	if path == "" {
+		return ""
+	}
+	return canonical(path)
+}
+
 func pinnedPaths() ([]string, error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
@@ -69,13 +81,8 @@ func pinnedPaths() ([]string, error) {
 	}
 	var paths []string
 	for line := range strings.SplitSeq(string(data), "\n") {
-		path, _, _ := strings.Cut(line, "#")
-		path = strings.TrimSpace(path)
-		if strings.HasPrefix(path, "~/") {
-			path = filepath.Join(home, path[2:])
-		}
-		if path != "" {
-			paths = append(paths, canonical(path))
+		if path := pinPath(home, line); path != "" {
+			paths = append(paths, path)
 		}
 	}
 	return paths, nil
