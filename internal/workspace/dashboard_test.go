@@ -150,3 +150,76 @@ func TestDashboardPins(t *testing.T) {
 		t.Fatal(paths, err)
 	}
 }
+
+func TestDashboardProjectWorktrees(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	root := filepath.Join(home, "api")
+	fix := filepath.Join(home, "checkout")
+	detached := filepath.Join(home, "snapshot")
+	other := filepath.Join(home, "web")
+	d := dashboard{
+		tab: projectsTab, width: 100, height: 20,
+		pins: []string{root, detached, other},
+		trees: map[string]item{
+			root:     {root: root, path: root, branch: "main"},
+			fix:      {root: root, path: fix, branch: "fix/refunds"},
+			detached: {root: root, path: detached, branch: "detached@123abcd"},
+		},
+	}
+	d.filter("")
+	screen := ansi.Strip(d.View().Content)
+	if len(d.rows) != 4 || d.rows[1].path != detached || d.rows[2].path != fix || d.rows[3].path != other ||
+		!strings.Contains(screen, "Projects  (2)") || !strings.Contains(screen, "▾ api  ·  main") || !strings.Contains(screen, "└─ fix/refunds") {
+		t.Fatal(screen)
+	}
+	d.key(tea.KeyPressMsg{Code: tea.KeyLeft})
+	if len(d.rows) != 2 || d.current().path != root {
+		t.Fatal(d.rows)
+	}
+	d.query = "api refunds"
+	d.filter("")
+	if len(d.rows) != 2 || d.rows[0].path != root || d.current().path != fix {
+		t.Fatal(d.rows)
+	}
+	d.key(tea.KeyPressMsg{Code: 'x', Text: "x"})
+	if d.removing {
+		t.Fatal("automatic worktree offered unpin")
+	}
+	d.key(tea.KeyPressMsg{Code: tea.KeyLeft})
+	if d.current().path != root {
+		t.Fatal(d.rows)
+	}
+	d.query = ""
+	d.key(tea.KeyPressMsg{Code: tea.KeyRight})
+	if len(d.rows) != 4 {
+		t.Fatal(d.rows)
+	}
+	d.conversations = []transcript.Conversation{
+		{Directory: root, ID: "root"}, {Directory: fix, ID: "child"}, {Directory: other, ID: "other"},
+	}
+	d.key(tea.KeyPressMsg{Code: 'c', Text: "c"})
+	if len(d.rows) != 2 || d.rows[1].path != fix {
+		t.Fatal(d.rows)
+	}
+	d.project = fix
+	d.filter("")
+	if len(d.rows) != 1 || d.current().path != fix {
+		t.Fatal(d.rows)
+	}
+}
+
+func TestDashboardBareProject(t *testing.T) {
+	d := dashboard{tab: projectsTab, pins: []string{"/api.git"}, trees: map[string]item{
+		"/checkout": {root: "/api.git", path: "/checkout", branch: "feature"},
+	}}
+	d.filter("")
+	d.key(tea.KeyPressMsg{Code: tea.KeyLeft})
+	if len(d.rows) != 1 || !d.current().bare() {
+		t.Fatal(d.rows)
+	}
+	d.key(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if d.current().path != "/checkout" {
+		t.Fatal(d.rows)
+	}
+}

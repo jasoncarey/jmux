@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -70,7 +71,15 @@ var tabNames = [...]string{"Agents", "Projects", "Conversations"}
 func (d *dashboard) listHeading(w int) string {
 	title := " " + tabNames[d.tab] + "  "
 	n := len(title)
-	count := fmt.Sprintf("(%d", len(d.rows))
+	total := len(d.rows)
+	if d.tab == projectsTab {
+		for _, row := range d.rows {
+			if row.parent != "" {
+				total--
+			}
+		}
+	}
+	count := fmt.Sprintf("(%d", total)
 	start := tint(n, lavender, title)
 	if d.tab == agentsTab && w >= 40 {
 		active, idle := 0, 0
@@ -126,6 +135,25 @@ func (d *dashboard) listBox(w, h int) []string {
 		title, status, color := r.title, "", label
 		switch d.tab {
 		case projectsTab:
+			switch {
+			case r.parent != "":
+				edge := "  └─ "
+				if i+1 < len(d.rows) && d.rows[i+1].parent == r.parent {
+					edge = "  ├─ "
+				}
+				left += tint(5, label, edge)
+			case r.hasChildren:
+				arrow := "▾"
+				if d.folded[r.path] && d.query == "" {
+					arrow = "▸"
+				}
+				left += tint(2, lavender, arrow)
+			default:
+				left += tint(2, label, "")
+			}
+			if r.branch != "" {
+				title += "  ·  " + r.branch
+			}
 			if projectSession(d.live, r.path) != "" {
 				status, color = "open", mint
 			}
@@ -263,11 +291,20 @@ func (d *dashboard) projectBox(w, h int) []string {
 	var lines []string
 	line := func(color shade, s string) { lines = append(lines, tint(width, color, " "+s)) }
 	if r.key != "" {
-		line(lavender, r.title)
+		title := r.title
+		if r.parent != "" {
+			title = filepath.Base(r.parent) + "  ·  " + title
+		}
+		line(lavender, title)
 		line(label, shortDir(r.path))
 		line(label, "")
+		if r.branch != "" {
+			line(bodyText, "Branch    "+r.branch)
+		}
 		session := projectSession(d.live, r.path)
-		if session != "" {
+		if r.bare() {
+			line(label, "Bare repository · select a worktree")
+		} else if session != "" {
 			for _, p := range d.live.Panes {
 				if p.Session == session {
 					line(bodyText, "Session   "+p.Name)
@@ -283,6 +320,10 @@ func (d *dashboard) projectBox(w, h int) []string {
 			line(bodyText, "Opens with "+providerName(cmp.Or(os.Getenv("JMUX_PROVIDER"), "claude")))
 		}
 		line(label, "")
+	}
+	if r.parent != "" && !slices.Contains(d.pins, r.path) {
+		line(label, "Linked worktree of "+filepath.Base(r.parent))
+		return dashboardBox(lines, w, h, border)
 	}
 	line(lavender, "Pins")
 	line(label, shortDir(pinsLocation(os.Getenv("HOME"))))
@@ -388,7 +429,24 @@ func (d *dashboard) footer(w int) string {
 	action := [...]string{"jump", "open", "resume"}[d.tab]
 	keys := []shortcut{{"enter", action}}
 	if d.tab == projectsTab {
-		keys = append(keys, shortcut{"n", "add"}, shortcut{"x", "unpin"}, shortcut{"c", "conversations"})
+		row := d.current()
+		if row.bare() {
+			keys[0].action = "worktrees"
+		}
+		if row.hasChildren && d.query == "" {
+			if d.folded[row.path] {
+				keys = append(keys, shortcut{"→", "expand"})
+			} else {
+				keys = append(keys, shortcut{"←", "collapse"})
+			}
+		} else if row.parent != "" {
+			keys = append(keys, shortcut{"←", "project"})
+		}
+		keys = append(keys, shortcut{"n", "add"})
+		if slices.Contains(d.pins, row.path) {
+			keys = append(keys, shortcut{"x", "unpin"})
+		}
+		keys = append(keys, shortcut{"c", "conversations"})
 	} else {
 		keys = append(keys, shortcut{"space", "read"})
 	}

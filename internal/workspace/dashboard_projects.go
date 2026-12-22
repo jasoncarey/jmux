@@ -1,9 +1,11 @@
 package workspace
 
 import (
+	"cmp"
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/jasoncarey/jmux/internal/command"
@@ -15,7 +17,76 @@ func (d *dashboard) loadProjects(keep string) {
 		d.notice = err.Error()
 	}
 	d.pins = paths
+	d.trees = worktrees(paths)
+	if tree := d.trees[keep]; tree.root != keep {
+		delete(d.folded, tree.root)
+	}
 	d.filter(keep)
+}
+
+func (d *dashboard) addProjects() {
+	// A linked checkout can be pinned separately. Keep the first pin's
+	// position, but only show the repository and each branch once.
+	children := make(map[string][]dashboardRow)
+	for _, tree := range d.trees {
+		if tree.root != tree.path {
+			children[tree.root] = append(children[tree.root], dashboardRow{
+				key: tree.path, path: tree.path, title: tree.branch, parent: tree.root,
+			})
+		}
+	}
+	seen := make(map[string]bool)
+	for _, pin := range d.pins {
+		root := cmp.Or(d.trees[pin].root, pin)
+		if seen[root] {
+			continue
+		}
+		seen[root] = true
+		trees := children[root]
+		parent := dashboardRow{
+			key: root, path: root, title: filepath.Base(root),
+			branch: d.trees[root].branch, hasChildren: len(trees) > 0,
+		}
+		if !d.matches(parent) {
+			trees = slices.DeleteFunc(trees, func(row dashboardRow) bool { return !d.matches(row) })
+			if len(trees) == 0 {
+				continue
+			}
+			// Show the parent for context, but select the matching branch.
+			if len(d.rows) == 0 {
+				d.index = 1
+			}
+		}
+		d.rows = append(d.rows, parent)
+		if d.folded[root] && d.query == "" {
+			continue
+		}
+		slices.SortFunc(trees, func(a, b dashboardRow) int {
+			return cmp.Or(strings.Compare(a.title, b.title), strings.Compare(a.path, b.path))
+		})
+		d.rows = append(d.rows, trees...)
+	}
+}
+
+func (d *dashboard) foldProject(key string) {
+	row := d.current()
+	if row.parent != "" && key == "left" {
+		d.filter(row.parent)
+		return
+	}
+	if !row.hasChildren || d.query != "" {
+		return
+	}
+	if d.folded == nil {
+		d.folded = make(map[string]bool)
+	}
+	d.folded[row.path] = key == "left"
+	d.filter(row.path)
+}
+
+func (d *dashboard) inProject(dir string) bool {
+	path := canonical(dir)
+	return path == d.project || d.trees[path].root == d.project
 }
 
 func (d *dashboard) editProject() {

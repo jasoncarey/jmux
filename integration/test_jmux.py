@@ -1069,6 +1069,19 @@ end
         self.assertTrue((other / ".git").exists())
         self.popup_text("all projects", b"c")
 
+    def test_dashboard_worktrees(self):
+        self.server()
+        tree = self.home / "refund checkout"
+        self.cmd("git", "worktree", "add", "-qb", "fix/refunds", str(tree), cwd=self.repo)
+        self.tmux("new-session", "-d", "-s", "renamed", "-c", str(tree))
+        self.attach()
+        self.popup_text("No tracked agents", b"\x01g")
+        self.popup_text("fix/refunds", b"2")
+        self.popup_text("renamed", b"j")
+        os.write(self.fd, b"\r")
+        self.wait(lambda: self.tmux("list-clients", "-F", "#{session_name}") == "renamed")
+        self.assertEqual((self.home / "pins").read_text(), f"{self.repo}\n{self.home}/missing\n")
+
     def test_dashboard_resume_without_workspace(self):
         self.server()
         self.attach()

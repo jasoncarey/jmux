@@ -23,9 +23,13 @@ import (
 
 type dashboardRow struct {
 	key, title, path, app string
+	branch, parent        string
+	hasChildren           bool
 	run                   attention.Run
 	conversation          transcript.Conversation
 }
+
+func (r dashboardRow) bare() bool { return r.hasChildren && r.branch == "" }
 
 const (
 	agentsTab = iota
@@ -42,6 +46,8 @@ type dashboard struct {
 	adding, removing             bool
 	input, project               string
 	pins                         []string
+	trees                        map[string]item
+	folded                       map[string]bool
 	conversations                []transcript.Conversation
 	query, notice                string
 	rows                         []dashboardRow
@@ -85,16 +91,22 @@ func (d *dashboard) current() dashboardRow {
 	return d.rows[d.index]
 }
 
-func (d *dashboard) addRow(r dashboardRow) {
+func (d *dashboard) matches(r dashboardRow) bool {
 	if d.query != "" {
-		text := strings.ToLower(strings.Join([]string{r.title, r.app, r.path, r.run.StateLabel(), r.conversation.ID}, " "))
+		text := strings.ToLower(strings.Join([]string{r.title, r.app, r.path, r.branch, r.parent, r.run.StateLabel(), r.conversation.ID}, " "))
 		for word := range strings.FieldsSeq(strings.ToLower(d.query)) {
 			if !strings.Contains(text, word) {
-				return
+				return false
 			}
 		}
 	}
-	d.rows = append(d.rows, r)
+	return true
+}
+
+func (d *dashboard) addRow(r dashboardRow) {
+	if d.matches(r) {
+		d.rows = append(d.rows, r)
+	}
 }
 
 func (d *dashboard) filter(keep string) {
@@ -102,12 +114,10 @@ func (d *dashboard) filter(keep string) {
 	d.index = 0
 	switch d.tab {
 	case projectsTab:
-		for _, path := range d.pins {
-			d.addRow(dashboardRow{key: path, title: filepath.Base(path), path: path})
-		}
+		d.addProjects()
 	case conversationsTab:
 		for _, c := range d.conversations {
-			if d.project != "" && c.Directory != d.project && canonical(c.Directory) != d.project {
+			if d.project != "" && !d.inProject(c.Directory) {
 				continue
 			}
 			d.addRow(dashboardRow{key: c.Provider + "/" + c.ID, title: c.Title, path: c.Directory, app: c.Provider, conversation: c})
@@ -357,7 +367,12 @@ func (d *dashboard) key(k tea.KeyPressMsg) tea.Cmd {
 		}
 		return nil
 	case "x":
-		d.removing = d.tab == projectsTab && d.current().key != ""
+		d.removing = d.tab == projectsTab && slices.Contains(d.pins, d.current().path)
+		return nil
+	case "left", "right":
+		if d.tab == projectsTab {
+			d.foldProject(key)
+		}
 		return nil
 	case "r":
 		if d.tab == conversationsTab {
@@ -386,6 +401,11 @@ func (d *dashboard) key(k tea.KeyPressMsg) tea.Cmd {
 		return nil
 	case "enter":
 		if row := d.current(); row.key != "" {
+			if row.bare() {
+				d.foldProject("right")
+				d.index++
+				return nil
+			}
 			if err := d.open(row); err != nil {
 				d.notice = err.Error()
 				return nil
