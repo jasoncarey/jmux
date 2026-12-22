@@ -69,6 +69,9 @@ func dashboardBox(body []string, w, h int, color shade) []string {
 var tabNames = [...]string{"Agents", "Projects", "Conversations"}
 
 func (d *dashboard) listHeading(w int) string {
+	if d.tab == agentsTab {
+		return d.agentHeading(w)
+	}
 	title := " " + tabNames[d.tab] + "  "
 	n := len(title)
 	total := len(d.rows)
@@ -81,24 +84,6 @@ func (d *dashboard) listHeading(w int) string {
 	}
 	count := fmt.Sprintf("(%d", total)
 	start := tint(n, lavender, title)
-	if d.tab == agentsTab && w >= 40 {
-		active, idle := 0, 0
-		for _, r := range d.rows {
-			switch r.run.State {
-			case "working", "running":
-				active++
-			case "idle":
-				idle++
-			}
-		}
-		prefix := count + " · "
-		a, b := fmt.Sprintf("%d active", active), fmt.Sprintf("%d idle", idle)
-		used := n + ansi.StringWidth(prefix) + len(a) + 3 + len(b)
-		if used < w {
-			return start + tint(ansi.StringWidth(prefix), label, prefix) +
-				tint(len(a), mint, a) + tint(3, label, " · ") + tint(len(b), sky, b) + tint(w-used, label, ")")
-		}
-	}
 	return start + tint(w-n, label, count+")")
 }
 
@@ -118,46 +103,24 @@ func (d *dashboard) listBox(w, h int) []string {
 		lines = append(lines, tint(width, label, " "+empty))
 	}
 	count := h - 2 - len(lines)
+	if d.tab == agentsTab && len(d.rows) > 0 {
+		lines = append(lines, d.agentList(width, count)...)
+		return dashboardBox(lines, w, h, lavender)
+	}
 	start := max(0, min(d.index-count/2, len(d.rows)-count))
 	for i := start; i < min(len(d.rows), start+count); i++ {
 		r := d.rows[i]
 		mark, fg := "  ", bodyText
-		if d.tab == agentsTab {
-			fg = lavender
-		}
-		if r.run.Reviewer {
-			fg = label
-		}
 		if i == d.index {
 			mark, fg = " ▌", lavender
 		}
-		left := tint(3, lavender, mark)
-		title, status, color := r.title, "", label
-		switch d.tab {
-		case projectsTab:
+		if d.tab == projectsTab {
 			lines = append(lines, d.projectLine(i, width, mark))
 			continue
-		case conversationsTab:
-			left += tint(2, agentTint(r.app), "●")
-			status = r.conversation.Updated.Format("02 Jan")
-		case agentsTab:
-			icon := "◌ "
-			status = agentLabel(r.run.StateLabel())
-			if r.run.Pending() {
-				icon, color = "! ", peach
-			} else if r.run.State == "working" {
-				icon, color = "▶ ", mint
-			}
-			left += tint(2, agentTint(r.app), "●") + tint(2, color, icon)
-			if r.run.Reviewer {
-				title += " · review"
-			}
-			if width >= 39 {
-				left += tint(8, agentTint(r.app), providerName(r.app))
-			}
 		}
-		right := tint(len(status)+2, color, " "+status)
-		lines = append(lines, left+tint(width-ansi.StringWidth(left)-len(status)-2, fg, title)+right)
+		left := tint(3, lavender, mark) + tint(2, agentTint(r.app), "●")
+		right := tint(8, label, " "+r.conversation.Updated.Format("02 Jan"))
+		lines = append(lines, left+tint(width-13, fg, r.title)+right)
 	}
 	return dashboardBox(lines, w, h, lavender)
 }
@@ -282,10 +245,10 @@ func (d *dashboard) detailBox(w, h int) []string {
 	r := d.current()
 	width, height := d.previewSize()
 	title := tabNames[d.tab]
-	meta := ""
+	meta := tint(w-2, bodyText, "")
 	if r.key != "" {
 		title = providerName(r.app) + "  ·  " + r.title
-		meta = r.conversation.Updated.Format("02 Jan 2006   15:04")
+		meta = tint(w-2, bodyText, " "+r.conversation.Updated.Format("02 Jan 2006   15:04"))
 		if d.tab == agentsTab {
 			role := "Agent"
 			if r.run.Reviewer {
@@ -297,16 +260,19 @@ func (d *dashboard) detailBox(w, h int) []string {
 			if age >= 24*time.Hour {
 				when = changed.Format("02 Jan 15:04")
 			}
-			meta = fmt.Sprintf("%s  %s   ·   %s   ·   %s", role, r.run.Pane, agentLabel(r.run.StateLabel()), when)
+			state, color := agentState(r.run)
+			detail := fmt.Sprintf("  ·  %s %s  ·  %s", role, r.run.Pane, when)
 			if r.run.WaitingForFirstHook() {
-				meta = "No Codex event yet · check /hooks after first prompt"
+				detail = "  ·  check /hooks after first prompt"
 			}
+			n := 1 + ansi.StringWidth(state)
+			meta = tint(n, color, " "+state) + tint(w-2-n, bodyText, detail)
 		}
 	}
 	var out, body []string
 	heading := tint(w-2, lavender, " "+title)
 	if h >= 15 && !d.reading {
-		summary := []string{heading, tint(w-2, label, " "+shortDir(r.path)), tint(w-2, bodyText, " "+meta)}
+		summary := []string{heading, tint(w-2, label, " "+shortDir(r.path)), meta}
 		if tokens := d.preview.tokenText(); tokens != "" {
 			summary = append(summary, tint(w-2, mint, " Tokens    "+tokens))
 		}
@@ -399,9 +365,7 @@ func (d *dashboard) footer(w int) string {
 	if d.tab != projectsTab {
 		keys = append(keys, shortcut{"pgup/dn", "scroll"})
 	}
-	if d.tab != agentsTab {
-		keys = append(keys, shortcut{"r", "refresh"})
-	}
+	keys = append(keys, shortcut{"r", "refresh"})
 	switch {
 	case d.reading:
 		keys = []shortcut{{"esc", "back"}, {"↑↓", "scroll"}, {"home/end", "first/last"}, {"enter", action}}

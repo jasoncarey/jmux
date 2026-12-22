@@ -40,15 +40,12 @@ func (d *dashboard) projectLine(i, width int, mark string) string {
 			if d.live.Panes[run.Pane].Session != session || run.Command != "" {
 				continue
 			}
-			status, color = agentLabel(run.StateLabel()), agentTint(run.Provider)
-			if run.Pending() {
-				color = peach
-			}
+			status, color = agentState(run)
 			break
 		}
 	}
 	left := tint(3, peach, mark) + tint(ansi.StringWidth(edge), edgeColor, edge)
-	available := width - ansi.StringWidth(left) - len(status) - 2
+	available := width - ansi.StringWidth(left) - ansi.StringWidth(status) - 2
 	nameWidth := min(available, ansi.StringWidth(clean(name)))
 	branch := ""
 	if row.branch != "" {
@@ -57,7 +54,7 @@ func (d *dashboard) projectLine(i, width int, mark string) string {
 	if i == d.index {
 		fg = peach
 	}
-	return left + tint(nameWidth, fg, name) + tint(available-nameWidth, sky, branch) + tint(len(status)+2, color, " "+status)
+	return left + tint(nameWidth, fg, name) + tint(available-nameWidth, sky, branch) + tint(ansi.StringWidth(status)+2, color, " "+status)
 }
 
 type projectCard struct {
@@ -127,11 +124,8 @@ func (d *dashboard) projectBox(w, h int) []string {
 			if run.Reviewer {
 				role = "Reviewer"
 			}
-			color := agentTint(run.Provider)
-			if run.Pending() {
-				color = peach
-			}
-			field(role, color, providerName(run.Provider)+"   ·   "+agentLabel(run.StateLabel()))
+			badge, color := agentState(run)
+			field(role, color, providerName(run.Provider)+"   ·   "+badge)
 		}
 	}
 	if row.hasChildren {

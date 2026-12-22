@@ -267,3 +267,60 @@ func TestProjectActivity(t *testing.T) {
 		t.Fatal(screen)
 	}
 }
+
+func TestDashboardGroupsByUrgentProject(t *testing.T) {
+	d := dashboard{width: 132, height: 26, live: attention.Snapshot{
+		Panes: map[string]attention.Pane{
+			"%1": {Name: "api", Path: "/api"},
+			"%2": {Name: "api", Path: "/api"},
+			"%3": {Name: "web", Path: "/web"},
+			"%4": {Name: "dots", Path: "/dots"},
+		},
+		Runs: []attention.Run{
+			{ID: "main", Pane: "%1", Provider: "codex", State: "idle"},
+			{ID: "review", Pane: "%2", Provider: "claude", State: "permission", Reviewer: true},
+			{ID: "active", Pane: "%3", Provider: "claude", State: "working"},
+			{ID: "new", Pane: "%4", Provider: "codex", State: "unconfirmed"},
+		},
+	}}
+	d.filter("main")
+	if d.rows[0].key != "review" || d.rows[1].key != "main" || d.current().key != "main" {
+		t.Fatal(d.rows)
+	}
+	screen := ansi.Strip(d.View().Content)
+	for _, text := range []string{"! approval", "▶ working", "◌ idle", "? no hook yet", "reviewer"} {
+		if !strings.Contains(screen, text) {
+			t.Fatal(screen)
+		}
+	}
+	d.live.Runs[1].State = "idle"
+	d.filter(d.current().key)
+	if d.rows[0].key != "active" || d.current().key != "main" {
+		t.Fatal(d.rows)
+	}
+	d.query = "api reviewer"
+	d.filter("")
+	if len(d.rows) != 1 || d.current().key != "review" {
+		t.Fatal(d.rows)
+	}
+}
+
+func TestDashboardAgentViewport(t *testing.T) {
+	d := dashboard{width: 34, height: 16}
+	for _, group := range []string{"api", "api", "api", "web", "cli"} {
+		d.rows = append(d.rows, dashboardRow{parent: group, title: group, branch: "main", app: "codex", run: attention.Run{State: "idle"}})
+	}
+	for i, row := range d.rows {
+		d.index = i
+		lines := d.listBox(32, 5)
+		screen := ansi.Strip(strings.Join(lines, "\n"))
+		if !strings.Contains(screen, row.parent) || strings.Count(screen, "▌") != 1 || !strings.Contains(screen, "◌ idle") {
+			t.Fatal(i, screen)
+		}
+		for _, line := range lines {
+			if ansi.StringWidth(line) != 32 {
+				t.Fatal(line)
+			}
+		}
+	}
+}

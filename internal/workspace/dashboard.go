@@ -46,7 +46,7 @@ type dashboard struct {
 	adding, removing             bool
 	input, project               string
 	pins                         []string
-	trees                        map[string]item
+	trees, agentTrees            map[string]item
 	folded                       map[string]bool
 	conversations                []transcript.Conversation
 	latest                       map[string]transcript.Conversation
@@ -81,6 +81,7 @@ func Dashboard(db *store.DB, client string) error {
 		return err
 	}
 	d := &dashboard{db: db, client: client, live: s}
+	d.refreshAgentTrees()
 	d.filter("")
 	_, err = tea.NewProgram(d, tea.WithColorProfile(colorprofile.TrueColor)).Run()
 	return err
@@ -96,6 +97,12 @@ func (d *dashboard) current() dashboardRow {
 func (d *dashboard) matches(r dashboardRow) bool {
 	if d.query != "" {
 		text := strings.ToLower(strings.Join([]string{r.title, r.app, r.path, r.branch, r.parent, r.run.StateLabel(), r.conversation.ID}, " "))
+		if r.run.ID != "" {
+			text += " " + agentLabel(r.run.StateLabel())
+			if r.run.Reviewer {
+				text += " reviewer"
+			}
+		}
 		for word := range strings.FieldsSeq(strings.ToLower(d.query)) {
 			if !strings.Contains(text, word) {
 				return false
@@ -135,18 +142,63 @@ func (d *dashboard) filter(keep string) {
 	}
 }
 
-func (d *dashboard) addAgents() {
-	// Keep alerts visible even for reviewers. Otherwise put the working agents first.
-	for _, r := range d.live.Runs {
-		if r.Command != "" || !provider.Supported(r.Provider) {
+// Discover branches when an agent appears in a new checkout, not on every
+// status tick or keystroke. Keep the session name for non-Git directories.
+func (d *dashboard) refreshAgentTrees() {
+	var paths []string
+	refresh := false
+	for _, run := range d.live.Runs {
+		if run.Command != "" || !provider.Supported(run.Provider) {
 			continue
 		}
-		p := d.live.Panes[r.Pane]
-		d.addRow(dashboardRow{key: r.ID, title: p.Name, path: p.Path, app: r.Provider, run: r})
+		path := d.live.Panes[run.Pane].Path
+		paths = append(paths, path)
+		if _, ok := d.agentTrees[path]; !ok {
+			refresh = true
+		}
 	}
-	slices.SortStableFunc(d.rows, func(a, b dashboardRow) int {
+	if !refresh {
+		return
+	}
+	trees := worktrees(paths)
+	d.agentTrees = make(map[string]item, len(paths))
+	for _, path := range paths {
+		d.agentTrees[path] = trees[canonical(path)]
+	}
+}
+
+func (d *dashboard) addAgents() {
+	best := make(map[string]attention.Run)
+	for _, run := range d.live.Runs {
+		if run.Command != "" || !provider.Supported(run.Provider) {
+			continue
+		}
+		p := d.live.Panes[run.Pane]
+		tree := d.agentTrees[p.Path]
+		group := cmp.Or(tree.root, p.Name)
+		row := dashboardRow{key: run.ID, title: p.Name, path: p.Path, app: run.Provider, run: run, parent: group, branch: tree.branch}
+		if !d.matches(row) {
+			continue
+		}
+		d.rows = append(d.rows, row)
+		if prev, ok := best[group]; !ok || run.Compare(prev) < 0 {
+			best[group] = run
+		}
+	}
+	// Promote the whole project for a pending request. Keep equally busy
+	// projects in a stable order as their individual agents change state.
+	slices.SortFunc(d.rows, func(a, b dashboardRow) int {
+		if a.parent != b.parent {
+			x, y := best[a.parent], best[b.parent]
+			if x.Pending() || y.Pending() {
+				if order := x.Compare(y); order != 0 {
+					return order
+				}
+			}
+			return cmp.Or(x.ComparePriority(y), strings.Compare(filepath.Base(a.parent), filepath.Base(b.parent)), strings.Compare(a.parent, b.parent))
+		}
 		if a.run.Pending() || b.run.Pending() {
-			return a.run.Compare(b.run)
+			return cmp.Or(a.run.Compare(b.run), strings.Compare(a.key, b.key))
 		}
 		if a.run.Reviewer != b.run.Reviewer {
 			if a.run.Reviewer {
@@ -154,7 +206,7 @@ func (d *dashboard) addAgents() {
 			}
 			return -1
 		}
-		return cmp.Or(a.run.Compare(b.run), strings.Compare(a.key, b.key))
+		return cmp.Or(a.run.ComparePriority(b.run), strings.Compare(a.branch, b.branch), strings.Compare(a.app, b.app), strings.Compare(a.key, b.key))
 	})
 }
 
@@ -253,6 +305,7 @@ func (d *dashboard) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		if d.tab == agentsTab {
 			before := d.current()
+			d.refreshAgentTrees()
 			d.filter(before.key)
 			after := d.current()
 			changed := before.key != after.key || before.run.Conversation != after.run.Conversation
@@ -379,6 +432,9 @@ func (d *dashboard) key(k tea.KeyPressMsg) tea.Cmd {
 			tab = int(key[0] - '1')
 		}
 		d.query, d.project, d.tab, d.reading = "", project, tab, false
+		if tab == agentsTab {
+			d.refreshAgentTrees()
+		}
 		if tab == projectsTab {
 			d.loadProjects("")
 		} else {
@@ -412,6 +468,11 @@ func (d *dashboard) key(k tea.KeyPressMsg) tea.Cmd {
 		}
 		return nil
 	case "r":
+		if d.tab == agentsTab {
+			d.agentTrees = nil
+			d.refreshAgentTrees()
+			d.filter(d.current().key)
+		}
 		if d.tab == conversationsTab {
 			return d.loadHistory()
 		}

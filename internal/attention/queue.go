@@ -56,8 +56,12 @@ func (r Run) Pending() bool {
 	return r.rank() < 3
 }
 
+func (r Run) ComparePriority(other Run) int {
+	return cmp.Compare(r.rank(), other.rank())
+}
+
 func (r Run) Compare(other Run) int {
-	return cmp.Or(cmp.Compare(r.rank(), other.rank()), cmp.Compare(r.stamp(), other.stamp()))
+	return cmp.Or(r.ComparePriority(other), cmp.Compare(r.stamp(), other.stamp()))
 }
 
 // WaitingForFirstHook includes restored Codex runs with a prefilled conversation ID.

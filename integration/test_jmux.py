@@ -1053,6 +1053,21 @@ end
                          f"billing {self.repo}")
         self.assertIn("Codex working", self.cmd("jmux", "list"))
 
+    def test_dashboard_agent_worktrees(self):
+        self.server()
+        self.attach()
+        tree = self.home / "checkout"
+        self.cmd("git", "worktree", "add", "-qb", "fix/refunds", str(tree), cwd=self.repo)
+        for name, path in [("primary", self.repo), ("renamed", tree)]:
+            pane = self.tmux("new-session", "-dP", "-F", "#{pane_id}", "-s", name,
+                             "-c", str(path), "exec jmux run codex")
+            self.wait_ready(pane)
+        view = self.popup_text("fix/refunds", b"\x01g")
+        self.assertIn("api", view)
+        self.assertIn("no hook yet", view)
+        os.write(self.fd, b"/api refunds\r\r")
+        self.wait(lambda: self.tmux("list-clients", "-F", "#{session_name}") == "renamed")
+
     def test_dashboard_projects(self):
         self.preview("modal")
         other = self.home / "billing app"
