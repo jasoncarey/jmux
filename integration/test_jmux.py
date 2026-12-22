@@ -1053,6 +1053,30 @@ end
                          f"billing {self.repo}")
         self.assertIn("Codex working", self.cmd("jmux", "list"))
 
+    def test_dashboard_account_limits(self):
+        self.server()
+        self.attach()
+        sessions = self.home / ".codex/sessions"
+        sessions.mkdir()
+        reset = int(time.time()) + 3600
+        records = [
+            {"type": "session_meta", "payload": {"id": "demo", "cwd": str(self.repo)}},
+            {"type": "response_item", "payload": {"type": "message", "role": "user", "content": "Sample totals"}},
+            {"timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "type": "event_msg",
+             "payload": {"type": "token_count", "rate_limits": {"limit_id": "codex", "primary": {
+                 "window_minutes": 10080, "used_percent": 23, "resets_at": reset}}}},
+        ]
+        (sessions / "rollout-demo.jsonl").write_text("".join(json.dumps(x) + "\n" for x in records))
+        claude = self.home / ".claude"
+        claude.mkdir(exist_ok=True)
+        (claude / "jmux-limits.json").write_text(json.dumps({"five_hour": {"used_percentage": 41, "resets_at": reset}}))
+        self.popup_text("No tracked agents", b"\x01g")
+        screen = self.popup_text("77%", b"3")
+        self.assertIn("59%", screen)
+        self.popup_text("No local conversations", b"\x1b[C")
+        self.popup_text("Sample totals", b"\x1b[C")
+        self.assertFalse((self.home / "args-codex").exists())
+
     def test_dashboard_agent_worktrees(self):
         self.server()
         self.attach()

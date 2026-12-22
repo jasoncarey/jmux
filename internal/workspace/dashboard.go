@@ -49,6 +49,10 @@ type dashboard struct {
 	trees, agentTrees            map[string]item
 	folded                       map[string]bool
 	conversations                []transcript.Conversation
+	providerIndex                int
+	counts                       map[string]int
+	limits                       limitsMsg
+	limitsChecked                time.Time
 	latest                       map[string]transcript.Conversation
 	query, notice                string
 	rows                         []dashboardRow
@@ -112,12 +116,6 @@ func (d *dashboard) matches(r dashboardRow) bool {
 	return true
 }
 
-func (d *dashboard) addRow(r dashboardRow) {
-	if d.matches(r) {
-		d.rows = append(d.rows, r)
-	}
-}
-
 func (d *dashboard) filter(keep string) {
 	d.rows = nil
 	d.index = 0
@@ -125,11 +123,20 @@ func (d *dashboard) filter(keep string) {
 	case projectsTab:
 		d.addProjects()
 	case conversationsTab:
+		d.counts = make(map[string]int)
 		for _, c := range d.conversations {
 			if d.project != "" && !d.inProject(c.Directory) {
 				continue
 			}
-			d.addRow(dashboardRow{key: c.Provider + "/" + c.ID, title: c.Title, path: c.Directory, app: c.Provider, conversation: c})
+			row := dashboardRow{key: c.Provider + "/" + c.ID, title: c.Title, path: c.Directory, app: c.Provider, conversation: c}
+			if !d.matches(row) {
+				continue
+			}
+			d.counts[""]++
+			d.counts[c.Provider]++
+			if app := historyProviders[d.providerIndex]; app == "" || app == c.Provider {
+				d.rows = append(d.rows, row)
+			}
 		}
 	default:
 		d.addAgents()
@@ -300,6 +307,9 @@ func (d *dashboard) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return d, next
 		}
 		d.live = k.snapshot
+		if d.tab == conversationsTab && !d.loading && time.Since(d.limitsChecked) >= time.Minute {
+			return d, tea.Batch(next, d.readLimits())
+		}
 		if d.tab == projectsTab && !d.inspecting {
 			return d, tea.Batch(next, d.inspect(false))
 		}
@@ -317,6 +327,8 @@ func (d *dashboard) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		}
 		return d, next
+	case limitsMsg:
+		d.limits = k
 	case historyMsg:
 		d.loading = false
 		d.conversations, d.latest = k.list, k.latest
@@ -325,6 +337,9 @@ func (d *dashboard) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				d.notice = "Some history unavailable · " + k.err.Error()
 			}
 			d.filter(d.current().key)
+			if d.tab == conversationsTab {
+				return d, tea.Batch(d.inspect(true), d.readLimits())
+			}
 			return d, d.inspect(true)
 		}
 	case dashboardPreview:
@@ -432,6 +447,7 @@ func (d *dashboard) key(k tea.KeyPressMsg) tea.Cmd {
 			tab = int(key[0] - '1')
 		}
 		d.query, d.project, d.tab, d.reading = "", project, tab, false
+		d.providerIndex = 0
 		if tab == agentsTab {
 			d.refreshAgentTrees()
 		}
@@ -462,6 +478,15 @@ func (d *dashboard) key(k tea.KeyPressMsg) tea.Cmd {
 		d.removing = d.tab == projectsTab && slices.Contains(d.pins, d.current().path)
 		return nil
 	case "left", "right":
+		if d.tab == conversationsTab && !d.reading {
+			step := 1
+			if key == "left" {
+				step = -1
+			}
+			d.providerIndex = (d.providerIndex + step + len(historyProviders)) % len(historyProviders)
+			d.filter(d.current().key)
+			return d.inspect(true)
+		}
 		if d.tab == projectsTab {
 			d.foldProject(key)
 			return d.inspect(true)

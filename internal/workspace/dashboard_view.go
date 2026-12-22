@@ -72,24 +72,25 @@ func (d *dashboard) listHeading(w int) string {
 	if d.tab == agentsTab {
 		return d.agentHeading(w)
 	}
-	title := " " + tabNames[d.tab] + "  "
-	n := len(title)
+	if d.tab == conversationsTab {
+		return d.historyHeading(w)
+	}
 	total := len(d.rows)
-	if d.tab == projectsTab {
-		for _, row := range d.rows {
-			if row.parent != "" {
-				total--
-			}
+	for _, row := range d.rows {
+		if row.parent != "" {
+			total--
 		}
 	}
-	count := fmt.Sprintf("(%d", total)
-	start := tint(n, lavender, title)
-	return start + tint(w-n, label, count+")")
+	return tint(11, lavender, " Projects  ") + tint(w-11, label, fmt.Sprintf("(%d)", total))
 }
 
 func (d *dashboard) listBox(w, h int) []string {
 	width := w - 2
 	lines := []string{d.listHeading(width)}
+	var limits []string
+	if d.tab == conversationsTab && h >= 10 {
+		limits = d.accountLines(width)
+	}
 	if h >= 8 {
 		lines = append(lines, "")
 	}
@@ -102,7 +103,7 @@ func (d *dashboard) listBox(w, h int) []string {
 		}
 		lines = append(lines, tint(width, label, " "+empty))
 	}
-	count := h - 2 - len(lines)
+	count := h - 2 - len(lines) - len(limits)
 	if d.tab == agentsTab && len(d.rows) > 0 {
 		lines = append(lines, d.agentList(width, count)...)
 		return dashboardBox(lines, w, h, lavender)
@@ -118,9 +119,17 @@ func (d *dashboard) listBox(w, h int) []string {
 			lines = append(lines, d.projectLine(i, width, mark))
 			continue
 		}
-		left := tint(3, lavender, mark) + tint(2, agentTint(r.app), "●")
-		right := tint(8, label, " "+r.conversation.Updated.Format("02 Jan"))
-		lines = append(lines, left+tint(width-13, fg, r.title)+right)
+		left := tint(3, peach, mark)
+		if d.providerIndex == 0 {
+			left += tint(8, agentTint(r.app), providerName(r.app))
+		}
+		age := agentAge(float64(r.conversation.Updated.Unix()))
+		right := tint(6, label, fmt.Sprintf("%4s  ", age))
+		lines = append(lines, left+tint(width-ansi.StringWidth(left)-6, fg, r.title)+right)
+	}
+	if len(limits) > 0 {
+		lines = append(lines, make([]string, h-2-len(lines)-len(limits))...)
+		lines = append(lines, limits...)
 	}
 	return dashboardBox(lines, w, h, lavender)
 }
@@ -207,6 +216,9 @@ func (d *dashboard) dimensions() (left, top, w, h int) {
 	}
 	if d.width < 80 {
 		top = min(7, d.height/3)
+		if d.tab == conversationsTab && d.height >= 24 {
+			top = 10
+		}
 		h -= top
 	} else {
 		left = min(68, d.width*45/100)
@@ -248,7 +260,7 @@ func (d *dashboard) detailBox(w, h int) []string {
 	meta := tint(w-2, bodyText, "")
 	if r.key != "" {
 		title = providerName(r.app) + "  ·  " + r.title
-		meta = tint(w-2, bodyText, " "+r.conversation.Updated.Format("02 Jan 2006   15:04"))
+		meta = tint(w-2, bodyText, " Updated   "+r.conversation.Updated.Format("02 Jan 2006   15:04"))
 		if d.tab == agentsTab {
 			role := "Agent"
 			if r.run.Reviewer {
@@ -360,6 +372,9 @@ func (d *dashboard) footer(w int) string {
 		keys = append(keys, shortcut{"c", "conversations"})
 	} else {
 		keys = append(keys, shortcut{"space", "read"})
+		if d.tab == conversationsTab {
+			keys = append(keys, shortcut{"←→", "agent"})
+		}
 	}
 	keys = append(keys, shortcut{"/", "filter"}, shortcut{"q", "close"})
 	if d.tab != projectsTab {

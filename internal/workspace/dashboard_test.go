@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
@@ -67,6 +68,43 @@ func TestDashboardLayout(t *testing.T) {
 		if !strings.Contains(screen, "first turn") || strings.Contains(screen, "hidden") {
 			t.Fatal(screen)
 		}
+	}
+}
+
+func TestConversationProvidersAndAccountLimits(t *testing.T) {
+	now := time.Now()
+	used := 34.0
+	q := transcript.Limits{Seen: now, Weekly: transcript.Window{Used: &used, Reset: now.Add(time.Hour).Unix()}}
+	d := dashboard{tab: conversationsTab, width: 140, height: 26, project: "/api",
+		limits: limitsMsg{"codex": q}, conversations: []transcript.Conversation{
+			{Provider: "codex", ID: "1", Directory: "/api", Title: "Fix totals", Updated: now.Add(-2 * time.Hour)},
+			{Provider: "claude", ID: "2", Directory: "/api", Title: "Check totals", Updated: now},
+			{Provider: "codex", ID: "3", Directory: "/other", Title: "More totals", Updated: now},
+		}}
+	d.filter("")
+	screen := ansi.Strip(d.View().Content)
+	for _, want := range []string{"▶All 2", "Claude 1", "Codex 1", "2h", "Updated", "66%", "7d · resets"} {
+		if !strings.Contains(screen, want) {
+			t.Fatalf("missing %q in %s", want, screen)
+		}
+	}
+	d.key(tea.KeyPressMsg{Code: tea.KeyRight})
+	screen = ansi.Strip(d.View().Content)
+	if len(d.rows) != 1 || d.current().app != "claude" || !strings.Contains(screen, "66%") || strings.Contains(screen, "Fix totals") {
+		t.Fatal(screen)
+	}
+	d.query = "fix"
+	d.filter("")
+	if len(d.rows) != 0 || d.counts["claude"] != 0 || d.counts["codex"] != 1 {
+		t.Fatal(d.counts)
+	}
+	d.key(tea.KeyPressMsg{Code: tea.KeyRight})
+	if d.current().key != "codex/1" {
+		t.Fatal(d.rows)
+	}
+	d.key(tea.KeyPressMsg{Code: tea.KeyRight})
+	if d.providerIndex != 0 || d.current().key != "codex/1" {
+		t.Fatal(d.rows)
 	}
 }
 
