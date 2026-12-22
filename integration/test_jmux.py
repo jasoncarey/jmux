@@ -1036,8 +1036,8 @@ end
             records = [{"type": "session_meta", "payload": meta}, {"type": "response_item", "payload": message}]
             (sessions / f"rollout-{name}.jsonl").write_text("".join(json.dumps(x) + "\n" for x in records))
         self.popup_text("live totals", b"jmux dashboard\r")
-        self.popup_text("back", b" ")
-        self.popup_text("billing", b" ")
+        self.popup_text("back", b"\x0c")
+        self.popup_text("billing", b"\x08")
         self.popup_text("past totals", b"3")
         self.assertFalse((self.home / "args-codex").exists())
         os.write(self.fd, b"/live\r\r")
@@ -1073,8 +1073,8 @@ end
         self.popup_text("No tracked agents", b"\x01g")
         screen = self.popup_text("77%", b"3")
         self.assertIn("59%", screen)
-        self.popup_text("No local conversations", b"\x1b[C")
-        self.popup_text("Sample totals", b"\x1b[C")
+        self.popup_text("No local conversations", b"\x0c")
+        self.popup_text("Sample totals", b"\x08")
         self.assertFalse((self.home / "args-codex").exists())
 
     def test_dashboard_agent_worktrees(self):
@@ -1089,7 +1089,7 @@ end
         view = self.popup_text("fix/refunds", b"\x01g")
         self.assertIn("api", view)
         self.assertIn("no hook yet", view)
-        os.write(self.fd, b"/api refunds\r\r")
+        os.write(self.fd, b"api refunds\r")
         self.wait(lambda: self.tmux("list-clients", "-F", "#{session_name}") == "renamed")
 
     def test_dashboard_projects(self):
@@ -1098,15 +1098,15 @@ end
         self.cmd("git", "init", "-q", str(other))
         self.popup_text("No tracked agents", b"\x01g")
         self.popup_text("Local pins", b"2")
-        self.popup_text("Git path", b"n")
+        self.popup_text("Git path", b"\x0e")
         self.popup_text("billing app", b"~/billing app\r")
         pins = self.home / "pins"
         self.wait(lambda: str(other) in pins.read_text())
-        self.popup_text("Unpin ", b"x")
+        self.popup_text("Unpin ", b"\x18")
         self.popup_text("Local pins", b"y")
         self.assertEqual(pins.read_text(), f"{self.repo}\n{self.home}/missing\n")
         self.assertTrue((other / ".git").exists())
-        self.popup_text("all projects", b"c")
+        self.popup_text("all projects", b"\x0f")
 
     def test_dashboard_worktrees(self):
         self.server()
@@ -1126,12 +1126,15 @@ end
         self.attach()
         self.popup_text("No tracked agents", b"\x01g")
         self.popup_text("fix/refunds", b"2")
-        self.popup_text("expand", b" ")
-        self.popup_text("fix/refunds", b" ")
-        info = self.popup_text("Check invoice totals", b"j")
+        self.popup_text("▸", b"\x08")
+        self.popup_text("fix/refunds", b"\x0c")
+        info = self.popup_text("Check invoice totals", b"\x0a")
         self.assertIn("renamed", info)
         self.assertIn("Created", info)
         self.assertIn("321", info)
+        self.popup_text("api", b"\x0b")
+        self.popup_text("No matches", b"xyz")
+        self.popup_text("Check invoice totals", b"\x15fix/refunds")
         os.write(self.fd, b"\r")
         self.wait(lambda: self.tmux("list-clients", "-F", "#{session_name}") == "renamed")
         self.assertEqual((self.home / "pins").read_text(), f"{self.repo}\n{self.home}/missing\n")

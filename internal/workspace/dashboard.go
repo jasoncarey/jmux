@@ -352,13 +352,25 @@ func (d *dashboard) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.PasteMsg:
 		if d.adding {
 			d.input += clean(k.Content)
-		} else if d.searching {
-			d.query += clean(k.Content)
-			d.filter("")
-			return d, d.inspect(true)
+		} else if d.searching || d.typeToFilter() {
+			return d, d.setQuery(d.query + clean(k.Content))
 		}
 	}
 	return d, nil
+}
+
+func (d *dashboard) typeToFilter() bool {
+	return d.tab != conversationsTab && !d.reading && !d.adding && !d.removing
+}
+
+func (d *dashboard) setQuery(query string) tea.Cmd {
+	before := d.current().key
+	d.query = query
+	d.filter("")
+	if before == d.current().key {
+		return nil
+	}
+	return d.inspect(true)
 }
 
 func (d *dashboard) key(k tea.KeyPressMsg) tea.Cmd {
@@ -392,33 +404,44 @@ func (d *dashboard) key(k tea.KeyPressMsg) tea.Cmd {
 		}
 		return nil
 	}
-	if d.searching {
+	if d.typeToFilter() || d.searching {
 		switch key {
 		case "esc":
-			d.query = ""
+			if d.query == "" && !d.searching {
+				return tea.Quit
+			}
 			d.searching = false
-		case "enter":
-			d.searching = false
-			return nil
-		case "backspace":
-			d.query = back(d.query)
+			return d.setQuery("")
 		case "ctrl+u":
-			d.query = ""
+			if d.query != "" || d.searching {
+				return d.setQuery("")
+			}
+		case "backspace":
+			return d.setQuery(back(d.query))
+		case "enter":
+			if d.searching {
+				d.searching = false
+				return nil
+			}
 		default:
-			d.query += k.Text
+			shortcut := key == "1" || key == "2" || key == "3" || key == "space"
+			if k.Text != "" && (d.searching || d.query != "" || !shortcut) {
+				return d.setQuery(d.query + k.Text)
+			}
 		}
-		d.filter("")
-		return d.inspect(true)
+		if d.searching {
+			return nil
+		}
 	}
 	if d.reading {
 		switch key {
-		case "esc", "space", "q":
+		case "esc", "space", "q", "ctrl+h":
 			d.reading = false
 			return nil
-		case "up", "k", "down", "j":
+		case "ctrl+k", "ctrl+j":
 			width, height := d.previewSize()
 			limit := max(0, len(d.previewLines(width))-height)
-			if key == "up" || key == "k" {
+			if key == "ctrl+k" {
 				d.offset = min(limit, d.offset+1)
 			} else {
 				d.offset = max(0, d.offset-1)
@@ -429,11 +452,11 @@ func (d *dashboard) key(k tea.KeyPressMsg) tea.Cmd {
 	switch key {
 	case "esc", "q":
 		return tea.Quit
-	case "1", "2", "3", "tab", "shift+tab", "c":
+	case "1", "2", "3", "tab", "shift+tab", "ctrl+o":
 		tab := d.tab
 		project := ""
 		switch key {
-		case "c":
+		case "ctrl+o":
 			if d.tab != projectsTab || d.current().path == "" {
 				return nil
 			}
@@ -468,19 +491,23 @@ func (d *dashboard) key(k tea.KeyPressMsg) tea.Cmd {
 			d.reading = true
 		}
 		return nil
-	case "n":
+	case "ctrl+n":
 		if d.tab == projectsTab {
 			d.input = ""
 			d.adding = true
 		}
 		return nil
-	case "x":
+	case "ctrl+x":
 		d.removing = d.tab == projectsTab && slices.Contains(d.pins, d.current().path)
 		return nil
-	case "left", "right":
+	case "ctrl+h", "ctrl+l":
+		if d.tab == agentsTab && key == "ctrl+l" {
+			d.reading = d.current().key != ""
+			return nil
+		}
 		if d.tab == conversationsTab && !d.reading {
 			step := 1
-			if key == "left" {
+			if key == "ctrl+h" {
 				step = -1
 			}
 			d.providerIndex = (d.providerIndex + step + len(historyProviders)) % len(historyProviders)
@@ -488,11 +515,15 @@ func (d *dashboard) key(k tea.KeyPressMsg) tea.Cmd {
 			return d.inspect(true)
 		}
 		if d.tab == projectsTab {
-			d.foldProject(key)
+			if key == "ctrl+h" {
+				d.foldProject("left")
+			} else {
+				d.foldProject("right")
+			}
 			return d.inspect(true)
 		}
 		return nil
-	case "r":
+	case "ctrl+r", "r":
 		if d.tab == agentsTab {
 			d.agentTrees = nil
 			d.refreshAgentTrees()
@@ -506,11 +537,11 @@ func (d *dashboard) key(k tea.KeyPressMsg) tea.Cmd {
 			return tea.Batch(d.inspect(true), d.loadHistory())
 		}
 	case "/":
-		d.searching = true
+		d.searching = d.tab == conversationsTab && !d.reading
 		return nil
-	case "j", "down":
+	case "ctrl+j":
 		d.index = min(d.index+1, max(0, len(d.rows)-1))
-	case "k", "up":
+	case "ctrl+k":
 		d.index = max(0, d.index-1)
 	case "pgup", "pgdown", "ctrl+u", "ctrl+d", "home", "end":
 		width, height := d.previewSize()

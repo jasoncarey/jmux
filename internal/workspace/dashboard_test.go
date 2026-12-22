@@ -43,6 +43,68 @@ func TestDashboardAgentOrderAndSelection(t *testing.T) {
 	}
 }
 
+func TestDashboardTypingAndNavigation(t *testing.T) {
+	d := dashboard{live: attention.Snapshot{
+		Panes: map[string]attention.Pane{"%1": {Name: "jmux"}, "%2": {Name: "jmux"}, "%3": {Name: "api"}},
+		Runs: []attention.Run{
+			{ID: "one", Pane: "%1", Provider: "codex"},
+			{ID: "two", Pane: "%2", Provider: "claude"},
+			{ID: "three", Pane: "%3", Provider: "claude"},
+		},
+	}}
+	d.filter("")
+	for _, r := range "jmux" {
+		d.key(tea.KeyPressMsg{Code: r, Text: string(r)})
+	}
+	if len(d.rows) != 2 || d.query != "jmux" {
+		t.Fatal(d.query, d.rows)
+	}
+	first := d.current().key
+	d.key(tea.KeyPressMsg{Code: 'j', Mod: tea.ModCtrl})
+	if d.current().key == first || d.query != "jmux" {
+		t.Fatal(d.current(), d.query)
+	}
+	d.key(tea.KeyPressMsg{Code: 'k', Mod: tea.ModCtrl})
+	if d.current().key != first {
+		t.Fatal(d.current())
+	}
+	d.key(tea.KeyPressMsg{Code: 'l', Mod: tea.ModCtrl})
+	if !d.reading {
+		t.Fatal("expected reader")
+	}
+	d.key(tea.KeyPressMsg{Code: 'h', Mod: tea.ModCtrl})
+	if d.reading || d.query != "jmux" {
+		t.Fatal("expected filtered list")
+	}
+	d.key(tea.KeyPressMsg{Code: tea.KeySpace, Text: " "})
+	d.Update(tea.PasteMsg{Content: "codex"})
+	if len(d.rows) != 1 || d.current().key != "one" || d.query != "jmux codex" {
+		t.Fatal(d.rows, d.query)
+	}
+	d.key(tea.KeyPressMsg{Code: tea.KeyEsc})
+	if d.query != "" || len(d.rows) != 3 {
+		t.Fatal(d.rows, d.query)
+	}
+
+	d.tab = projectsTab
+	d.pins = []string{"/api", "/cnxqjrk123"}
+	d.filter("")
+	for _, r := range "cnxqjrk123z" {
+		d.key(tea.KeyPressMsg{Code: r, Text: string(r)})
+	}
+	if d.tab != projectsTab || d.adding || d.removing || len(d.rows) != 0 {
+		t.Fatal(d.rows, d.query)
+	}
+	d.key(tea.KeyPressMsg{Code: tea.KeyBackspace})
+	if d.current().path != "/cnxqjrk123" {
+		t.Fatal(d.rows, d.query)
+	}
+	d.key(tea.KeyPressMsg{Code: 'u', Mod: tea.ModCtrl})
+	if d.query != "" || len(d.rows) != 2 {
+		t.Fatal(d.rows, d.query)
+	}
+}
+
 func TestDashboardLayout(t *testing.T) {
 	d := dashboard{tab: conversationsTab, conversations: []transcript.Conversation{{Provider: "codex", Title: "Fix 税 totals", Directory: "/code/api", ID: "demo"}}}
 	d.filter("")
@@ -88,21 +150,27 @@ func TestConversationProvidersAndAccountLimits(t *testing.T) {
 			t.Fatalf("missing %q in %s", want, screen)
 		}
 	}
-	d.key(tea.KeyPressMsg{Code: tea.KeyRight})
+	d.key(tea.KeyPressMsg{Code: 'l', Mod: tea.ModCtrl})
 	screen = ansi.Strip(d.View().Content)
 	if len(d.rows) != 1 || d.current().app != "claude" || !strings.Contains(screen, "66%") || strings.Contains(screen, "Fix totals") {
 		t.Fatal(screen)
 	}
-	d.query = "fix"
-	d.filter("")
+	d.key(tea.KeyPressMsg{Code: 'f', Text: "f"})
+	d.Update(tea.PasteMsg{Content: "ignored"})
+	if d.query != "" {
+		t.Fatal("conversation search should require /")
+	}
+	d.key(tea.KeyPressMsg{Code: '/', Text: "/"})
+	d.Update(tea.PasteMsg{Content: "fix"})
+	d.key(tea.KeyPressMsg{Code: tea.KeyEnter})
 	if len(d.rows) != 0 || d.counts["claude"] != 0 || d.counts["codex"] != 1 {
 		t.Fatal(d.counts)
 	}
-	d.key(tea.KeyPressMsg{Code: tea.KeyRight})
+	d.key(tea.KeyPressMsg{Code: 'l', Mod: tea.ModCtrl})
 	if d.current().key != "codex/1" {
 		t.Fatal(d.rows)
 	}
-	d.key(tea.KeyPressMsg{Code: tea.KeyRight})
+	d.key(tea.KeyPressMsg{Code: 'l', Mod: tea.ModCtrl})
 	if d.providerIndex != 0 || d.current().key != "codex/1" {
 		t.Fatal(d.rows)
 	}
@@ -211,7 +279,7 @@ func TestDashboardProjectWorktrees(t *testing.T) {
 		!strings.Contains(screen, "Projects  (2)") || !strings.Contains(screen, "▾ api  ·  main") || !strings.Contains(screen, "└─ fix/refunds") {
 		t.Fatal(screen)
 	}
-	d.key(tea.KeyPressMsg{Code: tea.KeyLeft})
+	d.key(tea.KeyPressMsg{Code: 'h', Mod: tea.ModCtrl})
 	if len(d.rows) != 2 || d.current().path != root {
 		t.Fatal(d.rows)
 	}
@@ -220,16 +288,16 @@ func TestDashboardProjectWorktrees(t *testing.T) {
 	if len(d.rows) != 2 || d.rows[0].path != root || d.current().path != fix {
 		t.Fatal(d.rows)
 	}
-	d.key(tea.KeyPressMsg{Code: 'x', Text: "x"})
+	d.key(tea.KeyPressMsg{Code: 'x', Mod: tea.ModCtrl})
 	if d.removing {
 		t.Fatal("automatic worktree offered unpin")
 	}
-	d.key(tea.KeyPressMsg{Code: tea.KeyLeft})
+	d.key(tea.KeyPressMsg{Code: 'h', Mod: tea.ModCtrl})
 	if d.current().path != root {
 		t.Fatal(d.rows)
 	}
 	d.query = ""
-	d.key(tea.KeyPressMsg{Code: tea.KeyRight})
+	d.key(tea.KeyPressMsg{Code: 'l', Mod: tea.ModCtrl})
 	if len(d.rows) != 4 {
 		t.Fatal(d.rows)
 	}
@@ -245,7 +313,7 @@ func TestDashboardProjectWorktrees(t *testing.T) {
 	d.conversations = []transcript.Conversation{
 		{Directory: root, ID: "root"}, {Directory: fix, ID: "child"}, {Directory: other, ID: "other"},
 	}
-	d.key(tea.KeyPressMsg{Code: 'c', Text: "c"})
+	d.key(tea.KeyPressMsg{Code: 'o', Mod: tea.ModCtrl})
 	if len(d.rows) != 2 || d.rows[1].path != fix {
 		t.Fatal(d.rows)
 	}
@@ -261,7 +329,7 @@ func TestDashboardBareProject(t *testing.T) {
 		"/checkout": {root: "/api.git", path: "/checkout", branch: "feature"},
 	}}
 	d.filter("")
-	d.key(tea.KeyPressMsg{Code: tea.KeyLeft})
+	d.key(tea.KeyPressMsg{Code: 'h', Mod: tea.ModCtrl})
 	if len(d.rows) != 1 || !d.current().bare() {
 		t.Fatal(d.rows)
 	}

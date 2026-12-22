@@ -333,6 +333,8 @@ func (d *dashboard) status() (shade, string) {
 		return peach, "Unpin " + shortDir(r.path) + "?"
 	case d.searching:
 		return sky, "/ " + d.query + "▏"
+	case d.typeToFilter() && d.query != "":
+		return sky, "Filter   " + d.query + "▏"
 	case d.query != "":
 		return label, "Filter   " + d.query
 	case d.tab == projectsTab:
@@ -352,38 +354,43 @@ func (d *dashboard) status() (shade, string) {
 
 func (d *dashboard) footer(w int) string {
 	action := [...]string{"jump", "open", "resume"}[d.tab]
-	keys := []shortcut{{"enter", action}}
-	if d.tab == projectsTab {
+	keys := []shortcut{{"enter", action}, {"ctrl+j/k", "move"}}
+	if d.typeToFilter() {
+		if d.query == "" {
+			keys = append(keys, shortcut{"type", "to filter"})
+		} else {
+			keys = append(keys, shortcut{"esc", "clear"})
+		}
+	}
+	switch d.tab {
+	case projectsTab:
 		row := d.current()
 		if row.bare() {
 			keys[0].action = "worktrees"
 		}
 		if (row.hasChildren || row.parent != "") && d.query == "" {
-			action := "collapse"
-			if d.folded[row.path] {
-				action = "expand"
-			}
-			keys = append(keys, shortcut{"space", action})
+			keys = append(keys, shortcut{"ctrl+h/l", "fold/expand"})
 		}
-		keys = append(keys, shortcut{"n", "add"})
+		keys = append(keys, shortcut{"ctrl+n", "add"})
 		if slices.Contains(d.pins, row.path) {
-			keys = append(keys, shortcut{"x", "unpin"})
+			keys = append(keys, shortcut{"ctrl+x", "unpin"})
 		}
-		keys = append(keys, shortcut{"c", "conversations"})
-	} else {
-		keys = append(keys, shortcut{"space", "read"})
-		if d.tab == conversationsTab {
-			keys = append(keys, shortcut{"←→", "agent"})
-		}
+		keys = append(keys, shortcut{"ctrl+o", "conversations"})
+	case conversationsTab:
+		keys = append(keys, shortcut{"ctrl+h/l", "agent"}, shortcut{"space", "read"}, shortcut{"/", "filter"})
+	case agentsTab:
+		keys = append(keys, shortcut{"ctrl+l", "read"})
 	}
-	keys = append(keys, shortcut{"/", "filter"}, shortcut{"q", "close"})
+	if d.query == "" || d.tab == conversationsTab {
+		keys = append(keys, shortcut{"esc", "close"})
+	}
 	if d.tab != projectsTab {
 		keys = append(keys, shortcut{"pgup/dn", "scroll"})
 	}
-	keys = append(keys, shortcut{"r", "refresh"})
+	keys = append(keys, shortcut{"ctrl+r", "refresh"})
 	switch {
 	case d.reading:
-		keys = []shortcut{{"esc", "back"}, {"↑↓", "scroll"}, {"home/end", "first/last"}, {"enter", action}}
+		keys = []shortcut{{"ctrl+h", "back"}, {"ctrl+j/k", "scroll"}, {"home/end", "first/last"}, {"enter", action}}
 	case d.searching:
 		keys = []shortcut{{"enter", "apply"}, {"esc", "clear"}}
 	case d.adding:
@@ -411,7 +418,7 @@ func (d *dashboard) footer(w int) string {
 func (d *dashboard) View() tea.View {
 	w, h := d.width, d.height
 	if w < 34 || h < 16 {
-		return tea.NewView("Enlarge terminal · q close")
+		return tea.NewView("Enlarge terminal · esc close")
 	}
 	lines := []string{d.header(w)}
 	gap := tint(1, label, "")
