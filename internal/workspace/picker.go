@@ -4,6 +4,7 @@ package workspace
 import (
 	"fmt"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -83,7 +84,19 @@ func (m *model) inspect() tea.Cmd {
 	}
 }
 
-func (m *model) Init() tea.Cmd { return m.inspect() }
+type activityMsg struct {
+	snapshot attention.Snapshot
+	err      error
+}
+
+func watchActivity(db *store.DB) tea.Cmd {
+	return tea.Tick(2*time.Second, func(time.Time) tea.Msg {
+		s, err := attention.Peek(db)
+		return activityMsg{s, err}
+	})
+}
+
+func (m *model) Init() tea.Cmd { return tea.Batch(m.inspect(), watchActivity(m.db)) }
 
 func back(s string) string {
 	_, n := utf8.DecodeLastRuneInString(s)
@@ -94,6 +107,20 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch k := msg.(type) {
 	case tea.WindowSizeMsg:
 		m.width, m.height = k.Width, k.Height
+	case activityMsg:
+		if k.err != nil {
+			m.message = k.err.Error()
+		} else {
+			m.summary = k.snapshot.Summary()
+			// Keep the selection and any confirmation prompt on the same workspace.
+			runs := sessionRuns(k.snapshot)
+			for _, rows := range [][]item{m.all, m.filtered} {
+				for i := range rows {
+					rows[i].runs = runs[rows[i].session]
+				}
+			}
+		}
+		return m, watchActivity(m.db)
 	case previewMsg:
 		if i := m.current(); i != nil && i.path == k.path {
 			m.preview = k.body

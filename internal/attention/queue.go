@@ -8,12 +8,16 @@ import (
 )
 
 type Pane struct {
-	Name, Path string
-	focused    bool
+	Name, Path, Session string
+	Created             int64
+	Attached, Reviewer  bool
+	focused             bool
 }
 
 type Run struct {
 	ID, Pane, Provider, State, Command string
+	Conversation                       string
+	Reviewer                           bool
 	pid                                int
 	Changed, Seen                      float64
 }
@@ -29,7 +33,7 @@ func (r Run) rank() int {
 		return 1
 	case "working", "running":
 		return 3
-	case "unconfirmed":
+	case "idle", "interrupted":
 		return 4
 	}
 	return 5
@@ -46,8 +50,24 @@ func (r Run) Pending() bool {
 	return r.rank() < 3
 }
 
+func (r Run) ComparePriority(other Run) int {
+	return cmp.Compare(r.rank(), other.rank())
+}
+
 func (r Run) Compare(other Run) int {
-	return cmp.Or(cmp.Compare(r.rank(), other.rank()), cmp.Compare(r.stamp(), other.stamp()))
+	return cmp.Or(r.ComparePriority(other), cmp.Compare(r.stamp(), other.stamp()))
+}
+
+// WaitingForFirstHook includes restored Codex runs with a prefilled conversation ID.
+func (r Run) WaitingForFirstHook() bool {
+	return r.Provider == "codex" && r.State == "unconfirmed"
+}
+
+func (r Run) StateLabel() string {
+	if r.WaitingForFirstHook() {
+		return "no hook yet"
+	}
+	return r.State
 }
 
 func (r Run) Detail() string {
@@ -58,7 +78,7 @@ func (r Run) Detail() string {
 	case "codex":
 		name = "Codex"
 	}
-	return name + " " + r.State
+	return name + " " + r.StateLabel()
 }
 
 type Snapshot struct {

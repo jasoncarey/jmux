@@ -44,7 +44,18 @@ class Jmux(unittest.TestCase):
             fake = self.home / "bin" / name
             fake.write_text('''#!/usr/bin/env python3
 import json, os, pathlib, subprocess, sys
-config = sys.argv[2] if len(sys.argv)>1 else (pathlib.Path.home()/".codex/hooks.json").read_text()
+claude = sys.argv[1:2] == ["--settings"]
+config = sys.argv[2] if claude else (pathlib.Path.home()/".codex/hooks.json").read_text()
+args = sys.argv[3:] if claude else sys.argv[1:]
+if not claude:
+    if args[:1] == ["--no-daemon"]:
+        args = args[1:]
+    else:
+        # A shared server started outside jmux has no pane-specific hook environment.
+        os.environ.pop("JMUX_RUN", None)
+        os.environ.pop("FLEET_RUN", None)
+if args:
+    (pathlib.Path.home()/("args-"+pathlib.Path(sys.argv[0]).name)).write_text(json.dumps(args))
 hooks = json.loads(config)["hooks"]
 print("ready", flush=True)
 for line in sys.stdin:
@@ -645,6 +656,28 @@ echo unsaved > "$1"
             data += self.read()
         self.assertIn(needle, data[-10000:])
         print("popup visible within ms", round(1000*(time.monotonic()-start)))
+
+    def popup_text(self, needle, keys=b""):
+        if keys:
+            self.read()
+            os.write(self.fd, keys)
+        data = ""
+        until = time.monotonic() + 5
+        while time.monotonic() < until and needle not in data:
+            data += self.read()
+        self.assertIn(needle, data, repr(data[-800:]))
+        return data
+
+    def test_picker_follows_codex(self):
+        self.server()
+        pane = self.tmux("new-window", "-dP", "-F", "#{pane_id}", "-t", "desk:",
+                         "-c", str(self.repo), "exec jmux run codex")
+        self.wait_ready(pane)
+        self.attach()
+        self.popup("no hook yet")
+        self.event(pane, "UserPromptSubmit", turn_id="first")
+        self.assertIn("Codex working", self.cmd("jmux", "list"))
+        self.popup_text("working")
 
     def wait_ready(self, pane):
         self.wait(lambda: "ready" in self.tmux("capture-pane", "-p", "-t", pane))

@@ -2,9 +2,12 @@
 package provider
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
+	"regexp"
+	"slices"
 	"syscall"
 
 	"github.com/jasoncarey/jmux/internal/cleanup"
@@ -17,10 +20,27 @@ func Supported(name string) bool {
 	return name == "claude" || name == "codex"
 }
 
+var conversationID = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$`)
+
+func CanResume(name, id string) bool {
+	return Supported(name) && conversationID.MatchString(id)
+}
+
 func Launch(db *store.DB, args []string) error {
 	pane, server := os.Getenv("TMUX_PANE"), tmux.ServerID()
 	var archive transcript.Link
-	if len(args) > 0 && args[0] == "--task" {
+	var resume string
+	if len(args) > 0 && args[0] == "--resume-id" {
+		if len(args) != 3 || !CanResume(args[2], args[1]) {
+			return errors.New("expected a saved conversation ID and provider")
+		}
+		resume = args[1]
+		option := "resume"
+		if args[2] == "claude" {
+			option = "--resume"
+		}
+		args = []string{args[2], option, resume}
+	} else if len(args) > 0 && args[0] == "--task" {
 		if len(args) < 3 || !Supported(args[2]) {
 			return fmt.Errorf("usage: jmux run --task ID claude|codex [args...]")
 		}
@@ -60,7 +80,8 @@ func Launch(db *store.DB, args []string) error {
 		if _, err = tx.Exec("DELETE FROM runs WHERE server=? AND pane=? AND command IS NULL", server, pane); err != nil {
 			return err
 		}
-		if _, err = tx.Exec(`INSERT INTO runs(id,server,pane,pid,provider,path,state,changed) VALUES(?,?,?,?,?,?,'unconfirmed',?)`, id, server, pane, os.Getpid(), provider, cwd, store.Now()); err != nil {
+		if _, err = tx.Exec(`INSERT INTO runs(id,server,pane,pid,provider,path,state,changed,conversation)
+ VALUES(?,?,?,?,?,?,'unconfirmed',?,nullif(?,''))`, id, server, pane, os.Getpid(), provider, cwd, store.Now(), resume); err != nil {
 			return err
 		}
 		if err = archive.Register(tx, id); err != nil {
@@ -82,6 +103,9 @@ func Launch(db *store.DB, args []string) error {
 		}
 		if provider == "claude" {
 			args = append([]string{provider, "--settings", HookConfig(provider)}, args[1:]...)
+		} else if !slices.Contains(args, "--no-daemon") {
+			// A shared Codex server can run hooks with another pane's environment.
+			args = append([]string{provider, "--no-daemon"}, args[1:]...)
 		}
 	}
 	return syscall.Exec(path, args, os.Environ())

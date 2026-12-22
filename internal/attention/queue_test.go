@@ -11,3 +11,10 @@ func TestQueue(t *testing.T) {
 		t.Fatal("visited permission blocks fresh replies")
 	}
 }
+func TestConfirmedAgentBeforeUnusedPane(t *testing.T) {
+	idle := Run{Provider: "claude", State: "idle", Changed: 2}
+	waiting := Run{Provider: "codex", State: "unconfirmed", Changed: 1}
+	if idle.Compare(waiting) >= 0 {
+		t.Fatal("a pane without hooks masks the confirmed agent in the workspace picker")
+	}
+}

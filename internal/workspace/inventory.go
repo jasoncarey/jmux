@@ -91,11 +91,7 @@ func inventory(s attention.Snapshot, origin string) ([]item, error) {
 	}
 	paths = append(paths, canonical(origin))
 	trees := worktrees(paths)
-	runs := map[string][]attention.Run{}
-	for _, r := range s.Runs {
-		name := s.Panes[r.Pane].Name
-		runs[name] = append(runs[name], r)
-	}
+	runs := sessionRuns(s)
 	var items []item
 	for name, path := range sessions {
 		t := trees[path]
@@ -165,4 +161,12 @@ func treeName(root, path string) string {
 		name += "/" + filepath.Base(path)
 	}
 	return name
+}
+func sessionRuns(s attention.Snapshot) map[string][]attention.Run {
+	runs := map[string][]attention.Run{}
+	for _, r := range s.Runs {
+		name := s.Panes[r.Pane].Name
+		runs[name] = append(runs[name], r)
+	}
+	return runs
 }
