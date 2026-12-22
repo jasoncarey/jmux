@@ -39,6 +39,8 @@ const (
 
 type dashboard struct {
 	db                           *store.DB
+	ask                          *questionPicker
+	questionTitles               map[string]string
 	client                       string
 	live                         attention.Snapshot
 	tab                          int
@@ -128,6 +130,9 @@ func (d *dashboard) matches(r dashboardRow) bool {
 			if r.run.Reviewer {
 				text += " reviewer"
 			}
+			if d.live.Panes[r.run.Pane].Question {
+				text += " " + strings.ToLower(d.questionTitles[r.run.Conversation])
+			}
 		}
 		for word := range strings.FieldsSeq(strings.ToLower(d.query)) {
 			if !strings.Contains(text, word) {
@@ -206,6 +211,9 @@ func (d *dashboard) addAgents() {
 		tree := d.agentTrees[p.Path]
 		group := cmp.Or(tree.root, p.Name)
 		row := dashboardRow{key: run.ID, title: p.Name, path: p.Path, app: run.Provider, run: run, parent: group, branch: tree.branch}
+		if p.Question {
+			row.title = "Question " + run.Pane
+		}
 		if !d.matches(row) {
 			continue
 		}
@@ -320,6 +328,8 @@ func (d *dashboard) loadHistory() tea.Cmd {
 
 func (d *dashboard) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch k := msg.(type) {
+	case questionClosed:
+		return d, d.afterQuestion(k)
 	case tea.WindowSizeMsg:
 		d.width, d.height = k.Width, k.Height
 	case activityMsg:
@@ -368,11 +378,20 @@ func (d *dashboard) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if k.generation == d.generation {
 			d.preview = k
 			d.inspecting = false
+			row := d.current()
+			if d.live.Panes[row.run.Pane].Question && k.thread.Title != "" {
+				if d.questionTitles == nil {
+					d.questionTitles = make(map[string]string)
+				}
+				d.questionTitles[k.thread.ID] = k.thread.Title
+			}
 		}
 	case tea.KeyPressMsg:
 		return d, d.key(k)
 	case tea.PasteMsg:
-		if d.adding {
+		if d.ask != nil {
+			d.ask.filter(d.ask.query + clean(k.Content))
+		} else if d.adding {
 			d.input += clean(k.Content)
 		} else if d.searching || d.typeToFilter() {
 			return d, d.setQuery(d.query + clean(k.Content))
@@ -401,6 +420,9 @@ func (d *dashboard) key(k tea.KeyPressMsg) tea.Cmd {
 		return tea.Quit
 	}
 	d.notice = ""
+	if d.ask != nil {
+		return d.questionKey(k)
+	}
 	if d.removing {
 		if key == "y" {
 			d.editProject()
@@ -524,12 +546,18 @@ func (d *dashboard) key(k tea.KeyPressMsg) tea.Cmd {
 		}
 		return nil
 	case "ctrl+n":
-		if d.tab == projectsTab {
+		switch d.tab {
+		case agentsTab:
+			d.chooseQuestionProject()
+		case projectsTab:
 			d.input = ""
 			d.adding = true
 		}
 		return nil
 	case "ctrl+x":
+		if d.tab == agentsTab && d.live.Panes[d.current().run.Pane].Question {
+			return d.closeQuestion(d.current().run)
+		}
 		if d.tab == projectsTab {
 			target := d.projectTarget()
 			if target.sessionID != "" {
@@ -612,11 +640,12 @@ func (d *dashboard) key(k tea.KeyPressMsg) tea.Cmd {
 				d.index++
 				return d.inspect(true)
 			}
-			if err := d.open(row); err != nil {
+			cmd, err := d.open(row)
+			if err != nil {
 				d.notice = err.Error()
 				return nil
 			}
-			return tea.Quit
+			return cmd
 		}
 		return nil
 	default:
@@ -625,29 +654,40 @@ func (d *dashboard) key(k tea.KeyPressMsg) tea.Cmd {
 	return d.inspect(true)
 }
 
-func (d *dashboard) open(row dashboardRow) error {
+func (d *dashboard) open(row dashboardRow) (tea.Cmd, error) {
 	s, err := attention.Peek(d.db)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if d.tab == projectsTab {
 		if session := projectSession(s, row.path); session != "" {
-			return tmux.Run("switch-client", "-c", d.client, "-t", session)
+			return tea.Quit, tmux.Run("switch-client", "-c", d.client, "-t", session)
 		}
-		return Open(row.path, "", d.client)
+		return tea.Quit, Open(row.path, "", d.client)
 	}
 	for _, r := range s.Runs {
 		if r.Command != "" || r.Provider != row.app {
 			continue
 		}
 		if r.ID == row.run.ID || (row.conversation.ID != "" && r.Conversation == row.conversation.ID) {
-			return tmux.Run("switch-client", "-c", d.client, "-t", r.Pane, ";", "select-pane", "-t", r.Pane)
+			if p := s.Panes[r.Pane]; p.Question {
+				if p.Attached {
+					return nil, errors.New("question already open in another client")
+				}
+				if r.State == "reply" {
+					if err := s.Ack(d.db, r.Pane); err != nil {
+						return nil, err
+					}
+				}
+				return attachQuestion(p.Session, r.Pane)
+			}
+			return tea.Quit, tmux.Run("switch-client", "-c", d.client, "-t", r.Pane, ";", "select-pane", "-t", r.Pane)
 		}
 	}
 	if row.run.ID != "" {
-		return errors.New("agent closed · select another agent")
+		return nil, errors.New("agent closed · select another agent")
 	}
-	return d.resume(row.conversation, s)
+	return tea.Quit, d.resume(row.conversation, s)
 }
 
 func (d *dashboard) resume(c transcript.Conversation, s attention.Snapshot) error {
@@ -696,7 +736,7 @@ func projectSession(s attention.Snapshot, path string) string {
 func projectPane(s attention.Snapshot, path string) attention.Pane {
 	var pane attention.Pane
 	for _, p := range s.Panes {
-		if canonical(p.Path) == path && (pane.Session == "" || p.Session < pane.Session) {
+		if !p.Question && canonical(p.Path) == path && (pane.Session == "" || p.Session < pane.Session) {
 			pane = p
 		}
 	}

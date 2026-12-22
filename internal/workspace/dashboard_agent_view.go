@@ -1,6 +1,7 @@
 package workspace
 
 import (
+	"cmp"
 	"fmt"
 	"path/filepath"
 	"slices"
@@ -119,6 +120,10 @@ func (d *dashboard) agentLine(i, width int) string {
 		n := min(space, len(role)+1)
 		right = tint(n, label, role) + right
 		space -= n
+	}
+	if d.live.Panes[r.run.Pane].Question {
+		title := cmp.Or(d.questionTitles[r.run.Conversation], r.title)
+		return left + tint(space, butter, "? "+title) + right
 	}
 	return left + tint(space, bodyText, r.branch) + right
 }

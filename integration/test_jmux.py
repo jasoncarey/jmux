@@ -650,7 +650,7 @@ echo unsaved > "$1"
 
     def popup(self, needle):
         start = time.monotonic()
-        os.write(self.fd, b"\x01f")
+        os.write(self.fd, b"\x01F")
         data = ""
         while time.monotonic() - start < 4 and needle not in data:
             data += self.read()
@@ -671,6 +671,79 @@ echo unsaved > "$1"
     def wait_ready_after_launch(self, name):
         self.wait(lambda: name in self.tmux("list-sessions", "-F", "#{session_name}"))
         self.wait_ready(name + ":")
+
+    def test_dashboard_shortcuts(self):
+        self.server()
+        self.attach()
+        self.popup_text("No tracked agents", b"\x06")
+        self.popup_text("[desk]", b"\x1b")
+        self.popup_text("No tracked agents", b"\x01f")
+
+    def test_dashboard_question(self):
+        self.server()
+        tree = self.home / "feature"
+        self.cmd("git", "worktree", "add", "-qb", "feature", str(tree), cwd=self.repo)
+        (self.home / "pins").write_text(f"{tree}\n")
+        self.tmux("new-session", "-d", "-s", "base", "-c", str(self.repo))
+        self.attach()
+        self.popup_text("No tracked agents", b"\x01g")
+        self.popup_text("Ask Claude", b"\x0e")
+        self.popup_text("No matches", b"zzz")
+        self.popup_text("api", b"\x15api")
+        self.popup_text("ready", b"\r")
+        option, instruction = json.loads((self.home / "args-claude").read_text())
+        self.assertEqual(option, "--append-system-prompt")
+        self.assertIn("Do not edit", instruction)
+        pane = self.tmux("list-panes", "-a", "-F", "#{pane_id}", "-f", "#{==:#{@jmux_role},question}")
+        self.assertEqual(self.tmux("display", "-p", "-t", pane, "#{pane_current_path}"), str(self.repo))
+        self.assertEqual(self.tmux("display", "-p", "-t", pane, "#{session_windows}"), "1")
+        event = {"hook_event_name": "UserPromptSubmit", "session_id": "ask", "turn_id": "one"}
+        self.popup_text("handled", json.dumps(event).encode() + b"\r")
+        self.popup_text("working", b"\x1b")
+        self.assertEqual(self.tmux("list-clients", "-F", "#{session_name}"), "desk")
+        self.popup_text("[desk]", b"\x1b")
+        history = self.home / ".claude/projects/api"
+        history.mkdir(parents=True)
+        records = [
+            {"type": role, "cwd": str(self.repo), "sessionId": "ask",
+             "message": {"role": role, "content": text}}
+            for role, text in [("user", "Which limit?"), ("assistant", "Daily limit")]
+        ]
+        saved = history / "ask.jsonl"
+        saved.write_text("".join(json.dumps(r) + "\n" for r in records))
+        self.event(pane, "Stop", session_id="ask", turn_id="one")
+        self.assertEqual(self.cmd("jmux", "status"), "1 reply")
+        self.popup_text("Daily limit", b"\x06")
+        self.popup_text("ready", b"\r")
+        self.popup_text("Question", b"\x1b")
+        self.assertEqual(self.cmd("jmux", "status"), "")
+        self.popup_text("base", b"2")
+        self.popup_text("Question", b"1")
+        self.popup_text("No tracked agents", b"\x18")
+        self.popup_text("Which limit?", b"3")
+        self.assertEqual(set(self.tmux("list-sessions", "-F", "#{session_name}").splitlines()),
+                         {"desk", "base"})
+
+    def test_dashboard_question_isolation(self):
+        self.server()
+        regular = self.tmux("new-session", "-dP", "-F", "#{pane_id}", "-s", "base",
+                            "-c", str(self.repo), "exec jmux run claude")
+        self.wait_ready(regular)
+        self.attach()
+        self.popup_text("base", b"\x06")
+        self.popup_text("Ask Claude", b"\x18\x0e")
+        self.popup_text("ready", b"\r")
+        self.popup_text("Question", b"\x1b")
+        first = self.tmux("list-panes", "-a", "-F", "#{pane_id}", "-f", "#{==:#{@jmux_role},question}")
+        self.popup_text("Ask Claude", b"\x0e")
+        self.popup_text("ready", b"\r")
+        self.popup_text("Question", b"\x1b")
+        self.assertEqual(len(self.tmux("list-panes", "-a").splitlines()), 4)
+        os.write(self.fd, b"\x18")
+        self.wait(lambda: len(self.tmux("list-panes", "-a").splitlines()) == 3)
+        remaining = self.tmux("list-panes", "-a", "-F", "#{pane_id}").splitlines()
+        self.assertIn(first, remaining)
+        self.assertIn(regular, remaining)
 
     def test_dashboard(self):
         self.server()

@@ -35,7 +35,7 @@ func snapshot(db *store.DB, update bool) (Snapshot, error) {
 		server = f[0]
 		created, _ := strconv.ParseInt(f[8], 10, 64)
 		s.Panes[f[1]] = Pane{
-			Name: f[6], Path: f[10], Session: f[7], Created: created, Reviewer: f[9] == "reviewer",
+			Name: f[6], Path: f[10], Session: f[7], Created: created, Reviewer: f[9] == "reviewer", Question: f[9] == "question",
 			Attached: f[3] != "0", focused: f[3] != "0" && f[4] == "1" && f[5] == "1",
 		}
 	}

@@ -19,9 +19,31 @@ use [the example configuration](integrations/jmux.conf). Merge its status segmen
 status format. Add absolute paths or paths starting with `~/` to `~/.config/jmux/pins`, one repo per
 line. Pins, open sessions and the current pane's repo feed the picker.
 
+### Ask Claude
+
+Open `jmux dashboard` inside tmux. With the example bindings, Ctrl-F or Prefix f opens the
+dashboard. Ctrl-F takes precedence over applications running inside tmux.
+
+1. In **Agents**, press Ctrl-N. Type to filter projects, move with Ctrl-J/K and press Enter.
+2. Ask your question in Claude. Esc hides the chat and returns to Agents. Press Esc again
+   to return to your work while Claude continues.
+3. Reopen the dashboard to read the reply. Ctrl-L expands the preview. Enter reopens the same
+   chat for follow-ups. Ctrl-X on the question row closes it immediately. Saved conversations
+   remain available in **Conversations**.
+
+Each question gets a separate tmux session in the repo's base checkout. A linked worktree
+selection resolves to its base. jmux leaves the current branch and files in place and does
+not fetch updates. Claude receives instructions to investigate without making changes. Its
+normal permissions still apply.
+
+### Workspace picker
+
+Run `jmux` or `jmux picker` to open the picker. Ctrl-N here creates a worktree. In the
+dashboard, Ctrl-N asks a question in Agents or pins a repo in Projects.
+
 | Input | Behaviour |
 | --- | --- |
-| Prefix f | Filter by session, branch or provider state. Enter opens the workspace or jumps to its pending pane. Ctrl-g refreshes. Errors stay visible until you dismiss the popup with Ctrl-c. |
+| Prefix Shift-F | Open the picker. Filter by session, branch or provider state. Enter opens the workspace or jumps to its pending pane. Ctrl-g refreshes. Errors stay visible until you dismiss the popup with Ctrl-c. |
 | Ctrl-n | Enter a new branch based on the remote default. Creates a worktree at `~/dev/wt/<repo>/<label>` and a session with editor, agent and shell windows. |
 | Ctrl-r, Ctrl-x, Ctrl-d | Rename, close a session or remove a linked worktree. Close and removal require typing yes. Git refuses dirty removals. |
 | Prefix a | Visit the next request or failure, then new replies. Already visited actions stay available. |

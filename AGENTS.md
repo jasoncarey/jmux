@@ -3,6 +3,17 @@
 Read README.md before changing a workflow. Check `git status --short -uall` for existing work,
 including untracked files.
 
+## Quick questions
+
+In `jmux dashboard`, Ctrl-N in Agents opens [Ask Claude](README.md#ask-claude). The chat runs
+in its own tmux pane in the base checkout, even when launched from a linked worktree. In a
+question session, investigate and report only. Leave files and external systems unchanged.
+
+Keep question panes (`@jmux_role=question`) separate from workspace sessions. Esc hides the
+chat, Enter reattaches and Ctrl-X on the question row closes only that pane. The implementation
+is in `internal/workspace/dashboard_question.go`. After building, test with
+`python3 integration/test_jmux.py -k dashboard_question`.
+
 ## Find the owner
 
 Start at the command in `cmd/jmux/cli.go`, then work in the feature package. Run

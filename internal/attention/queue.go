@@ -8,10 +8,10 @@ import (
 )
 
 type Pane struct {
-	Name, Path, Session string
-	Created             int64
-	Attached, Reviewer  bool
-	focused             bool
+	Name, Path, Session          string
+	Created                      int64
+	Attached, Reviewer, Question bool
+	focused                      bool
 }
 
 type Run struct {

@@ -124,6 +124,12 @@ func (d *dashboard) projectBox(w, h int) []string {
 			field(role, color, providerName(run.Provider)+"   ·   "+badge)
 		}
 	}
+	for _, run := range d.live.Runs {
+		if p := d.live.Panes[run.Pane]; p.Question && p.Path == row.path && run.Command == "" {
+			badge, color := agentState(run)
+			field("Question", color, "Claude "+run.Pane+"   ·   "+badge)
+		}
+	}
 	if row.hasChildren {
 		count, open := 0, 0
 		for _, tree := range d.trees {

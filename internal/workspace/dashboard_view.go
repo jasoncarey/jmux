@@ -293,7 +293,9 @@ func (d *dashboard) detailBox(w, h int) []string {
 		meta = tint(w-2, bodyText, " Updated   "+r.conversation.Updated.Format("02 Jan 2006   15:04"))
 		if d.tab == agentsTab {
 			role := "Agent"
-			if r.run.Reviewer {
+			if d.live.Panes[r.run.Pane].Question {
+				role = "Question"
+			} else if r.run.Reviewer {
 				role = "Reviewer"
 			}
 			changed := time.Unix(int64(r.run.Changed), 0)
@@ -391,6 +393,14 @@ func (d *dashboard) status() (shade, string) {
 func (d *dashboard) footer(w int) string {
 	action := [...]string{"jump", "open", "resume"}[d.tab]
 	keys := []shortcut{{"enter", action}, {"ctrl+j/k", "move"}}
+	if d.tab == agentsTab {
+		if d.live.Panes[d.current().run.Pane].Question {
+			action = "chat"
+			keys[0].action = action
+			keys = append(keys, shortcut{"ctrl+x", "close question"})
+		}
+		keys = append(keys, shortcut{"ctrl+n", "ask"})
+	}
 	if d.typeToFilter() {
 		if d.query == "" {
 			keys = append(keys, shortcut{"type", "to filter"})
@@ -463,6 +473,9 @@ func (d *dashboard) View() tea.View {
 	w, h := d.width, d.height
 	if w < 34 || h < 16 {
 		return tea.NewView("Enlarge terminal · esc close")
+	}
+	if d.ask != nil {
+		return d.questionView()
 	}
 	lines := []string{d.header(w)}
 	gap := tint(1, label, "")
