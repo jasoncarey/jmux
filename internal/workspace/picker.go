@@ -275,6 +275,9 @@ func (m *model) View() tea.View {
 	}
 	add("1;36", title)
 	add("1", m.prompt())
+	if m.mode == "remove" {
+		add("33", "This deletes ignored files too.")
+	}
 	if m.message != "" {
 		add("33", m.message)
 	}
@@ -375,8 +378,8 @@ func (i item) close(client, sessionID string, remove bool, run func(string, ...s
 		}
 	}
 	if remove {
-		if !i.linked() {
-			return fmt.Errorf("refusing to remove main checkout")
+		if err := i.checkRemoval(); err != nil {
+			return err
 		}
 		if err := run("git", "-C", i.root, "worktree", "remove", i.path); err != nil {
 			return err
@@ -384,6 +387,27 @@ func (i item) close(client, sessionID string, remove bool, run func(string, ...s
 	}
 	if i.session != "" {
 		return tmux.Run("kill-session", "-t", sessionID)
+	}
+	return nil
+}
+
+func (i item) checkRemoval() error {
+	if !i.linked() {
+		return fmt.Errorf("refusing to remove main checkout")
+	}
+	branch, err := command.Output("git", "-C", i.path, "branch", "--show-current")
+	if err != nil || branch != "" {
+		return err
+	}
+	// Git allows removing a clean detached checkout even when its HEAD is
+	// the only reference to a commit. Only count refs that survive removal.
+	ref, err := command.Output("git", "-C", i.path, "for-each-ref", "--contains=HEAD", "--count=1",
+		"--format=%(refname)", "refs/heads", "refs/remotes", "refs/tags")
+	if err != nil {
+		return err
+	}
+	if ref == "" {
+		return fmt.Errorf("create a branch or tag for the detached commit before deleting this worktree")
 	}
 	return nil
 }

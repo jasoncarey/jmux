@@ -1151,6 +1151,28 @@ end
         self.assertEqual(set(self.tmux("list-sessions", "-F", "#{session_name}").splitlines()),
                          {"main", "desk", "billing"})
 
+    def test_dashboard_detached_worktree(self):
+        self.server()
+        tree = self.home / "detached"
+        self.cmd("git", "worktree", "add", "--detach", "-q", str(tree), cwd=self.repo)
+        self.cmd("git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                 "commit", "-qm", "only here", "--allow-empty", cwd=tree)
+        sha = self.cmd("git", "rev-parse", "HEAD", cwd=tree)
+        self.tmux("new-session", "-d", "-s", "local", "-c", str(tree))
+        self.attach()
+        self.popup_text("No tracked agents", b"\x01g")
+        self.popup_text("detached@", b"2")
+        self.popup_text(sha[:7], b"\x0a")
+        self.popup_text("Delete worktree", b"\x04")
+        self.popup_text("create a branch", b"yes\r")
+        self.assertEqual(self.cmd("git", "rev-parse", "HEAD", cwd=tree), sha)
+        self.assertIn("local", self.tmux("list-sessions", "-F", "#{session_name}"))
+        self.cmd("git", "branch", "saved", cwd=tree)
+        self.popup_text("Delete worktree", b"\x04")
+        self.popup_text("Local pins", b"yes\r")
+        self.assertFalse(tree.exists())
+        self.assertEqual(self.cmd("git", "rev-parse", "saved", cwd=self.repo), sha)
+
     def test_dashboard_delete_worktree(self):
         self.server()
         tree = self.home / "refund checkout"
@@ -1180,7 +1202,9 @@ end
         self.assertEqual(dirty.read_text(), "local changes")
         self.assertIn("billing", self.tmux("list-sessions", "-F", "#{session_name}"))
         dirty.unlink()
-        self.popup_text("Delete worktree", b"\x04")
+        (self.repo / ".git/info/exclude").write_text("ignored.txt\n")
+        (tree / "ignored.txt").write_text("local files")
+        self.popup_text("ignored files", b"\x04")
         self.popup_text("Local pins", b"yes\r")
         self.assertFalse(tree.exists())
         self.assertEqual(self.tmux("list-sessions", "-F", "#{session_name}"), "desk")

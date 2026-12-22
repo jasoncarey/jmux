@@ -85,6 +85,9 @@ func (d *dashboard) projectBox(w, h int) []string {
 		name, branch = filepath.Base(row.parent), row.title
 	}
 	line(lavender, name)
+	if d.deleting != nil {
+		line(rose, "Deletes ignored files too.")
+	}
 	if branch != "" {
 		line(sky, branch)
 	}

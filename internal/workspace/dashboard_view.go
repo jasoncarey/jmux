@@ -410,7 +410,7 @@ func (d *dashboard) footer(w int) string {
 	case d.removing:
 		keys = []shortcut{{"y", "unpin only"}, {"esc", "cancel"}}
 	case d.deleting != nil:
-		keys = []shortcut{{"type yes", d.input + "▏"}, {"enter", "delete · keep branch"}, {"esc", "cancel"}}
+		keys = []shortcut{{"type yes", d.input + "▏"}, {"enter", "delete"}, {"esc", "cancel"}}
 	}
 	var footer strings.Builder
 	for i, k := range keys {

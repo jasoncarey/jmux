@@ -158,9 +158,9 @@ func (m *sideModel) panel() []string {
 		}
 	case "remove":
 		if m.target.session == "" {
-			return []string{"Remove linked worktree?", m.target.branch, m.target.path}
+			return []string{"Remove linked worktree?", "Deletes ignored files too.", m.target.branch, m.target.path}
 		}
-		fallthrough
+		return []string{"Remove tree and session?", "Deletes ignored files too.", m.target.session, m.target.branch, m.target.path}
 	case "close":
 		return []string{"Confirm " + m.mode, "", m.target.session, m.target.branch, m.target.path, "", "This stops all programs in the selected session."}
 	case "note":
