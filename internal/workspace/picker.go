@@ -256,6 +256,9 @@ func (m *model) View() tea.View {
 	}
 	add("1;36", title)
 	add("1", m.prompt())
+	if m.mode == "remove" {
+		add("33", "This deletes ignored files too.")
+	}
 	if m.message != "" {
 		add("33", m.message)
 	}
@@ -325,31 +328,7 @@ func Pick(db *store.DB, client, origin string) error {
 		if m.text != "yes" {
 			return nil
 		}
-		current, err := tmux.Output("display-message", "-p", "-c", client, "#{session_name}")
-		if err != nil {
-			return err
-		}
-		if current == i.session {
-			return fmt.Errorf("switch away from the current session first")
-		}
-		if i.session != "" {
-			actual, err := tmux.Output("display-message", "-p", "-t", "="+i.session+":", "#{session_path}")
-			if err != nil || canonical(actual) != i.path {
-				return fmt.Errorf("session changed, refresh and retry")
-			}
-		}
-		if m.mode == "remove" {
-			if !i.linked() {
-				return fmt.Errorf("refusing to remove main checkout")
-			}
-			if err := command.Interactive("git", "-C", i.root, "worktree", "remove", i.path); err != nil {
-				return err
-			}
-		}
-		if i.session != "" {
-			return tmux.Run("kill-session", "-t", "="+i.session+":")
-		}
-		return nil
+		return i.close(m.mode == "remove")
 	}
 	if i.session == "" {
 		return Open(i.path, "", client)

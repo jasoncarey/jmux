@@ -668,6 +668,269 @@ echo unsaved > "$1"
         self.assertIn(needle, data, repr(data[-800:]))
         return data
 
+    def wait_ready_after_launch(self, name):
+        self.wait(lambda: name in self.tmux("list-sessions", "-F", "#{session_name}"))
+        self.wait_ready(name + ":")
+
+    def test_dashboard(self):
+        self.server()
+        self.attach()
+        pane = self.tmux("new-session", "-dP", "-F", "#{pane_id}", "-s", "billing",
+                         "-c", str(self.repo), "exec jmux run codex")
+        self.wait_ready(pane)
+        self.event(pane, "UserPromptSubmit", session_id="live")
+        sessions = self.home / ".codex/sessions"
+        sessions.mkdir()
+        for name in ("live", "past"):
+            meta = {"id": name, "cwd": str(self.repo)}
+            message = {"type": "message", "role": "user", "content": [{"type": "input_text", "text": name + " totals"}]}
+            records = [{"type": "session_meta", "payload": meta}, {"type": "response_item", "payload": message}]
+            (sessions / f"rollout-{name}.jsonl").write_text("".join(json.dumps(x) + "\n" for x in records))
+        self.popup_text("live totals", b"jmux dashboard\r")
+        self.popup_text("back", b"\x0c")
+        self.popup_text("billing", b"\x08")
+        self.popup_text("past totals", b"3")
+        self.assertFalse((self.home / "args-codex").exists())
+        os.write(self.fd, b"/live\r\r")
+        self.wait(lambda: self.tmux("list-clients", "-F", "#{pane_id}") == pane)
+        self.assertEqual(len(self.tmux("list-panes", "-a").splitlines()), 2)
+        self.popup_text("billing", b"\x01g")
+        self.popup_text("past totals", b"3")
+        os.write(self.fd, b"/past\r\r")
+        args = self.home / "args-codex"
+        self.wait(args.exists)
+        self.assertEqual(json.loads(args.read_text()), ["resume", "past"])
+        self.assertEqual(self.tmux("list-clients", "-F", "#{session_name} #{pane_current_path}"),
+                         f"billing {self.repo}")
+        self.assertIn("Codex working", self.cmd("jmux", "list"))
+
+    def test_dashboard_account_limits(self):
+        self.server()
+        self.attach()
+        sessions = self.home / ".codex/sessions"
+        sessions.mkdir()
+        reset = int(time.time()) + 3600
+        records = [
+            {"type": "session_meta", "payload": {"id": "demo", "cwd": str(self.repo)}},
+            {"type": "response_item", "payload": {"type": "message", "role": "user", "content": "Sample totals"}},
+            {"timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "type": "event_msg",
+             "payload": {"type": "token_count", "rate_limits": {"limit_id": "codex", "primary": {
+                 "window_minutes": 10080, "used_percent": 23, "resets_at": reset}}}},
+        ]
+        (sessions / "rollout-demo.jsonl").write_text("".join(json.dumps(x) + "\n" for x in records))
+        claude = self.home / ".claude"
+        claude.mkdir(exist_ok=True)
+        (claude / "jmux-limits.json").write_text(json.dumps({"five_hour": {"used_percentage": 41, "resets_at": reset}}))
+        self.popup_text("No tracked agents", b"\x01g")
+        screen = self.popup_text("77%", b"3")
+        self.assertIn("59%", screen)
+        self.popup_text("No local conversations", b"\x0c")
+        self.popup_text("Sample totals", b"\x08")
+        self.assertFalse((self.home / "args-codex").exists())
+
+    def test_dashboard_agent_worktrees(self):
+        self.server()
+        self.attach()
+        tree = self.home / "checkout"
+        self.cmd("git", "worktree", "add", "-qb", "fix/refunds", str(tree), cwd=self.repo)
+        for name, path in [("primary", self.repo), ("renamed", tree)]:
+            pane = self.tmux("new-session", "-dP", "-F", "#{pane_id}", "-s", name,
+                             "-c", str(path), "exec jmux run codex")
+            self.wait_ready(pane)
+        view = self.popup_text("fix/refunds", b"\x01g")
+        self.assertIn("api", view)
+        self.assertIn("no hook yet", view)
+        os.write(self.fd, b"api refunds\r")
+        self.wait(lambda: self.tmux("list-clients", "-F", "#{session_name}") == "renamed")
+
+    def test_dashboard_projects(self):
+        self.server()
+        self.attach()
+        other = self.home / "billing app"
+        self.cmd("git", "init", "-q", str(other))
+        self.popup_text("No tracked agents", b"\x01g")
+        self.popup_text("Local pins", b"2")
+        self.popup_text("Git path", b"\x0e")
+        self.popup_text("billing app", b"~/billing app\r")
+        pins = self.home / "pins"
+        self.wait(lambda: str(other) in pins.read_text())
+        self.popup_text("Unpin ", b"\x10")
+        self.popup_text("Local pins", b"y")
+        self.assertEqual(pins.read_text(), f"{self.repo}\n{self.home}/missing\n")
+        self.assertTrue((other / ".git").exists())
+        self.popup_text("all projects", b"\x0f")
+
+    def test_dashboard_close_session(self):
+        self.server()
+        tree = self.home / "refund checkout"
+        self.cmd("git", "worktree", "add", "-qb", "fix/refunds", str(tree), cwd=self.repo)
+        self.tmux("new-session", "-d", "-s", "root", "-c", str(self.repo))
+        self.tmux("new-session", "-d", "-s", "renamed", "-c", str(tree))
+        self.tmux("new-window", "-d", "-t", "renamed:", "-c", str(tree))
+        (tree / "unsaved").write_text("keep")
+        pins = self.home / "pins"
+        before = pins.read_text()
+        self.attach()
+        self.popup_text("No tracked agents", b"\x01g")
+        self.popup_text("fix/refunds", b"2")
+        self.popup_text("renamed", b"refunds")
+        self.popup_text("Closed", b"\x18")
+        self.assertEqual(set(self.tmux("list-sessions", "-F", "#{session_name}").splitlines()), {"desk", "root"})
+        self.assertEqual((tree / "unsaved").read_text(), "keep")
+        self.assertEqual(pins.read_text(), before)
+        self.popup_text("root", b"\x08")
+        self.popup_text("Closed", b"\x18")
+        self.assertEqual(self.tmux("list-sessions", "-F", "#{session_name}"), "desk")
+        self.assertEqual(pins.read_text(), before)
+
+    def test_dashboard_session_guards(self):
+        self.server()
+        tree = self.home / "checkout"
+        self.cmd("git", "worktree", "add", "-qb", "fix/refunds", str(tree), cwd=self.repo)
+        self.tmux("new-session", "-d", "-s", "main", "-c", str(self.repo))
+        self.tmux("new-session", "-d", "-s", "billing", "-c", str(tree))
+        self.attach()
+        self.tmux("switch-client", "-t", "main")
+        self.popup_text("No tracked agents", b"\x01g")
+        self.popup_text("fix/refunds", b"2")
+        self.popup_text("switch away", b"\x18")
+        self.popup_text("billing", b"\x0a")
+        self.popup_text("Delete worktree and close session", b"\x04")
+        self.tmux("kill-session", "-t", "billing")
+        self.tmux("new-session", "-d", "-s", "billing", "-c", str(tree))
+        self.popup_text("close billing first", b"yes\r")
+        self.assertTrue(tree.is_dir())
+        self.assertEqual(set(self.tmux("list-sessions", "-F", "#{session_name}").splitlines()),
+                         {"main", "desk", "billing"})
+
+    def test_dashboard_detached_worktree(self):
+        self.server()
+        tree = self.home / "detached"
+        self.cmd("git", "worktree", "add", "--detach", "-q", str(tree), cwd=self.repo)
+        self.cmd("git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                 "commit", "-qm", "only here", "--allow-empty", cwd=tree)
+        sha = self.cmd("git", "rev-parse", "HEAD", cwd=tree)
+        self.tmux("new-session", "-d", "-s", "local", "-c", str(tree))
+        self.attach()
+        self.popup_text("No tracked agents", b"\x01g")
+        self.popup_text("detached@", b"2")
+        self.popup_text(sha[:7], b"\x0a")
+        self.popup_text("Delete worktree", b"\x04")
+        self.popup_text("create a branch", b"yes\r")
+        self.assertEqual(self.cmd("git", "rev-parse", "HEAD", cwd=tree), sha)
+        self.assertIn("local", self.tmux("list-sessions", "-F", "#{session_name}"))
+        self.cmd("git", "branch", "saved", cwd=tree)
+        self.popup_text("Delete worktree", b"\x04")
+        self.popup_text("Local pins", b"yes\r")
+        self.assertFalse(tree.exists())
+        self.assertEqual(self.cmd("git", "rev-parse", "saved", cwd=self.repo), sha)
+
+    def test_dashboard_delete_worktree(self):
+        self.server()
+        tree = self.home / "refund checkout"
+        self.cmd("git", "worktree", "add", "-qb", "fix/refunds", str(tree), cwd=self.repo)
+        self.tmux("new-session", "-d", "-s", "billing", "-c", str(tree))
+        history = self.home / ".codex/sessions"
+        history.mkdir()
+        records = [
+            {"type": "session_meta", "payload": {"id": "refunds", "cwd": str(tree)}},
+            {"type": "response_item", "payload": {"type": "message", "role": "user", "content": "Refund history"}},
+        ]
+        saved = history / "rollout-refunds.jsonl"
+        saved.write_text("".join(json.dumps(r) + "\n" for r in records))
+        before = saved.read_bytes()
+        self.attach()
+        self.popup_text("No tracked agents", b"\x01g")
+        self.popup_text("fix/refunds", b"2")
+        self.popup_text("Select a linked worktree", b"\x04")
+        self.popup_text("billing", b"\x0a")
+        self.popup_text("Delete worktree and close session", b"\x04")
+        self.popup_text("Local pins", b"\x1b")
+        self.assertTrue(tree.is_dir())
+        dirty = tree / "keep"
+        dirty.write_text("local changes")
+        self.popup_text("Delete worktree", b"\x04")
+        self.popup_text("git:", b"yes\r")
+        self.assertEqual(dirty.read_text(), "local changes")
+        self.assertIn("billing", self.tmux("list-sessions", "-F", "#{session_name}"))
+        dirty.unlink()
+        (self.repo / ".git/info/exclude").write_text("ignored.txt\n")
+        (tree / "ignored.txt").write_text("local files")
+        self.popup_text("ignored files", b"\x04")
+        self.popup_text("Local pins", b"yes\r")
+        self.assertFalse(tree.exists())
+        self.assertEqual(self.tmux("list-sessions", "-F", "#{session_name}"), "desk")
+        self.cmd("git", "show-ref", "--verify", "refs/heads/fix/refunds", cwd=self.repo)
+        self.assertEqual(saved.read_bytes(), before)
+        self.popup_text("Refund history", b"3")
+        self.popup_text("original directory unavailable", b"\r")
+        self.assertFalse((self.home / "args-codex").exists())
+
+    def test_dashboard_worktrees(self):
+        self.server()
+        tree = self.home / "refund checkout"
+        self.cmd("git", "worktree", "add", "-qb", "fix/refunds", str(tree), cwd=self.repo)
+        self.tmux("new-session", "-d", "-s", "renamed", "-c", str(tree))
+        sessions = self.home / ".codex/sessions"
+        sessions.mkdir()
+        records = [
+            {"type": "session_meta", "payload": {"id": "fix", "cwd": str(tree)}},
+            {"type": "response_item", "payload": {"type": "message", "role": "user",
+                                                  "content": [{"type": "input_text", "text": "Check invoice totals"}]}},
+            {"type": "event_msg", "payload": {"type": "token_count", "info": {
+                "total_token_usage": {"input_tokens": 321, "output_tokens": 54}}}},
+        ]
+        (sessions / "rollout-fix.jsonl").write_text("".join(json.dumps(x) + "\n" for x in records))
+        self.attach()
+        self.popup_text("No tracked agents", b"\x01g")
+        self.popup_text("fix/refunds", b"2")
+        self.popup_text("▸", b"\x08")
+        self.popup_text("fix/refunds", b"\x0c")
+        info = self.popup_text("Check invoice totals", b"\x0a")
+        self.assertIn("renamed", info)
+        self.assertIn("Created", info)
+        self.assertIn("321", info)
+        self.popup_text("api", b"\x0b")
+        self.popup_text("No matches", b"xyz")
+        self.popup_text("Check invoice totals", b"\x15fix/refunds")
+        os.write(self.fd, b"\r")
+        self.wait(lambda: self.tmux("list-clients", "-F", "#{session_name}") == "renamed")
+        self.assertEqual((self.home / "pins").read_text(), f"{self.repo}\n{self.home}/missing\n")
+
+    def test_dashboard_resume_without_workspace(self):
+        self.server()
+        self.attach()
+        projects = self.home / ".claude/projects/-api"
+        projects.mkdir(parents=True)
+        source = projects / "saved.jsonl"
+        record = {"type": "user", "message": {"content": "Investigate rounding"},
+                  "sessionId": "saved", "cwd": str(self.repo)}
+        source.write_text(json.dumps(record) + "\n")
+        self.popup_text("No tracked agents", b"jmux dashboard\r")
+        self.popup_text("Investigate rounding", b"3")
+        moved = self.home / "moved"
+        self.repo.rename(moved)
+        self.popup_text("original directory unavailable", b"\r")
+        self.assertFalse((self.home / "args-claude").exists())
+        moved.rename(self.repo)
+        os.write(self.fd, b"\r")
+        self.wait_ready_after_launch("api")
+        self.assertEqual(json.loads((self.home / "args-claude").read_text()), ["--resume", "saved"])
+        self.assertEqual(self.cmd("jmux", "transcript", "list", cwd=self.repo), "")
+
+    def test_picker_remove_worktree(self):
+        self.server()
+        tree = self.home / "checkout"
+        self.cmd("git", "worktree", "add", "-qb", "fix/refunds", str(tree), cwd=self.repo)
+        self.tmux("new-session", "-d", "-s", "billing", "-c", str(tree))
+        self.attach()
+        self.popup("billing")
+        self.popup_text("ignored files", b"billing\x04")
+        os.write(self.fd, b"yes\r")
+        self.wait(lambda: self.tmux("list-sessions", "-F", "#{session_name}") == "desk")
+        self.assertFalse(tree.exists())
+        self.cmd("git", "show-ref", "--verify", "refs/heads/fix/refunds", cwd=self.repo)
+
     def test_picker_follows_codex(self):
         self.server()
         pane = self.tmux("new-window", "-dP", "-F", "#{pane_id}", "-t", "desk:",

@@ -23,6 +23,7 @@ import (
 const usage = `jmux · Git worktrees and coding agents in tmux
 
   jmux [picker]                     open workspace picker
+  jmux dashboard                    monitor agents and resume local conversations
   jmux list | status                list workspaces or print pending counts
   jmux next | ack                   visit next action or dismiss current item
   jmux new BRANCH                   create a workspace from this repo
@@ -46,6 +47,8 @@ func run(args []string) (int, error) {
 	case "help", "--help", "-h":
 		fmt.Println(usage)
 		return 0, nil
+	case "dashboard":
+		return 0, workspace.ShowDashboard()
 	case "__supervise":
 		return check.Supervise(args), nil
 	case "review":
@@ -97,10 +100,13 @@ func dispatch(db *store.DB, cmd string, args []string) (int, error) {
 		return 0, check.History(db, args)
 	case "run":
 		return 0, provider.Launch(db, args)
-	case "picker", "new":
+	case "picker", "new", "__dashboard":
 		client, err := tmux.ClientName()
 		if err != nil {
 			return 1, err
+		}
+		if cmd == "__dashboard" {
+			return 0, workspace.Dashboard(db, client)
 		}
 		if cmd == "new" {
 			if len(args) != 1 {

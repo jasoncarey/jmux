@@ -12,8 +12,8 @@ import (
 )
 
 type item struct {
-	name, session, path, root, branch string
-	runs                              []attention.Run
+	name, session, sessionID, path, root, branch string
+	runs                                         []attention.Run
 }
 
 func (i item) pending() bool {
@@ -52,26 +52,36 @@ func canonical(path string) string {
 	return path
 }
 
+func pinsLocation(home string) string {
+	config := cmp.Or(os.Getenv("XDG_CONFIG_HOME"), filepath.Join(home, ".config"))
+	return cmp.Or(os.Getenv("JMUX_PINS"), filepath.Join(config, "jmux/pins"))
+}
+
+func pinPath(home, line string) string {
+	path, _, _ := strings.Cut(line, "#")
+	path = strings.TrimSpace(path)
+	if strings.HasPrefix(path, "~/") {
+		path = filepath.Join(home, path[2:])
+	}
+	if path == "" {
+		return ""
+	}
+	return canonical(path)
+}
+
 func pinnedPaths() ([]string, error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return nil, err
 	}
-	config := cmp.Or(os.Getenv("XDG_CONFIG_HOME"), filepath.Join(home, ".config"))
-	pins := cmp.Or(os.Getenv("JMUX_PINS"), filepath.Join(config, "jmux/pins"))
-	data, err := os.ReadFile(pins)
+	data, err := os.ReadFile(pinsLocation(home))
 	if err != nil && !os.IsNotExist(err) {
 		return nil, err
 	}
 	var paths []string
 	for line := range strings.SplitSeq(string(data), "\n") {
-		path, _, _ := strings.Cut(line, "#")
-		path = strings.TrimSpace(path)
-		if strings.HasPrefix(path, "~/") {
-			path = filepath.Join(home, path[2:])
-		}
-		if path != "" {
-			paths = append(paths, canonical(path))
+		if path := pinPath(home, line); path != "" {
+			paths = append(paths, path)
 		}
 	}
 	return paths, nil
@@ -82,27 +92,30 @@ func inventory(s attention.Snapshot, origin string) ([]item, error) {
 	if err != nil {
 		return nil, err
 	}
-	sessions := map[string]string{}
+	sessions := map[string]attention.Pane{}
 	for _, p := range s.Panes {
-		sessions[p.Name] = canonical(p.Path)
+		p.Path = canonical(p.Path)
+		sessions[p.Name] = p
 	}
-	for _, path := range sessions {
-		paths = append(paths, path)
+	for _, pane := range sessions {
+		paths = append(paths, pane.Path)
 	}
 	paths = append(paths, canonical(origin))
 	trees := worktrees(paths)
 	runs := sessionRuns(s)
 	var items []item
-	for name, path := range sessions {
+	for name, pane := range sessions {
+		path := pane.Path
 		t := trees[path]
+		t.sessionID = pane.Session
 		t.name = name
 		t.session = name
 		t.path = path
 		t.runs = runs[name]
 		items = append(items, t)
 	}
-	for _, path := range sessions {
-		delete(trees, path)
+	for _, pane := range sessions {
+		delete(trees, pane.Path)
 	}
 	for _, t := range trees {
 		items = append(items, t)
@@ -162,6 +175,7 @@ func treeName(root, path string) string {
 	}
 	return name
 }
+
 func sessionRuns(s attention.Snapshot) map[string][]attention.Run {
 	runs := map[string][]attention.Run{}
 	for _, r := range s.Runs {
