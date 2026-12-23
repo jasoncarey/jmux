@@ -22,10 +22,10 @@ func (d *dashboard) loadProjects(keep string) {
 	if tree := d.trees[keep]; tree.root != keep {
 		delete(d.folded, tree.root)
 	}
-	d.filter(keep)
+	d.filterList(projectsList, keep)
 }
 
-func (d *dashboard) addProjects() {
+func (d *dashboard) addProjects(l *dashboardList) {
 	// A linked checkout can be pinned separately. Keep the first pin's
 	// position, but only show the repository and each branch once.
 	children := make(map[string][]dashboardRow)
@@ -48,24 +48,24 @@ func (d *dashboard) addProjects() {
 			key: root, path: root, title: filepath.Base(root),
 			branch: d.trees[root].branch, hasChildren: len(trees) > 0,
 		}
-		if !d.matches(parent) {
-			trees = slices.DeleteFunc(trees, func(row dashboardRow) bool { return !d.matches(row) })
+		if !d.matches(parent, l.query) {
+			trees = slices.DeleteFunc(trees, func(row dashboardRow) bool { return !d.matches(row, l.query) })
 			if len(trees) == 0 {
 				continue
 			}
 			// Show the parent for context, but select the matching branch.
-			if len(d.rows) == 0 {
-				d.index = 1
+			if len(l.rows) == 0 {
+				l.index = 1
 			}
 		}
-		d.rows = append(d.rows, parent)
-		if d.folded[root] && d.query == "" {
+		l.rows = append(l.rows, parent)
+		if d.folded[root] && l.query == "" {
 			continue
 		}
 		slices.SortFunc(trees, func(a, b dashboardRow) int {
 			return cmp.Or(strings.Compare(a.title, b.title), strings.Compare(a.path, b.path))
 		})
-		d.rows = append(d.rows, trees...)
+		l.rows = append(l.rows, trees...)
 	}
 }
 
@@ -77,7 +77,7 @@ func (d *dashboard) foldProject(key string) {
 		}
 		return
 	}
-	if (!row.hasChildren && row.parent == "") || d.query != "" {
+	if (!row.hasChildren && row.parent == "") || d.active().query != "" {
 		return
 	}
 	root := cmp.Or(row.parent, row.path)
@@ -130,7 +130,7 @@ func (d *dashboard) closeProject(target item, remove bool) {
 				d.notice = err.Error()
 			}
 		}
-		d.query = ""
+		d.active().query = ""
 		d.loadProjects(target.root)
 	}
 	live, err := attention.Peek(d.db)
@@ -164,7 +164,7 @@ func (d *dashboard) editProject() {
 		return
 	}
 	d.adding, d.removing = false, false
-	d.query, d.input = "", ""
+	d.active().query, d.input = "", ""
 	d.loadProjects(path)
 }
 

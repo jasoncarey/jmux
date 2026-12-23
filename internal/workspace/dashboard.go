@@ -32,37 +32,58 @@ type dashboardRow struct {
 func (r dashboardRow) bare() bool { return r.hasChildren && r.branch == "" }
 
 const (
-	agentsTab = iota
-	projectsTab
-	conversationsTab
+	agentsList = iota
+	projectsList
+	historyList
+	listCount
 )
 
+const (
+	detailsBox      = 3
+	conversationBox = 4
+)
+
+type dashboardList struct {
+	rows  []dashboardRow
+	index int
+	query string
+}
+
+func (l *dashboardList) current() dashboardRow {
+	if len(l.rows) == 0 {
+		return dashboardRow{}
+	}
+	return l.rows[l.index]
+}
+
 type dashboard struct {
-	db                           *store.DB
-	ask                          *questionPicker
-	questionTitles               map[string]string
-	client                       string
-	live                         attention.Snapshot
-	tab                          int
-	searching, loading, reading  bool
-	adding, removing             bool
-	deleting                     *item
-	input, project               string
-	pins                         []string
-	trees, agentTrees            map[string]item
-	folded                       map[string]bool
-	conversations                []transcript.Conversation
-	providerIndex                int
-	counts                       map[string]int
-	limits                       limitsMsg
-	limitsChecked                time.Time
-	latest                       map[string]transcript.Conversation
-	query, notice                string
-	rows                         []dashboardRow
-	width, height, index, offset int
-	preview                      dashboardPreview
-	inspecting                   bool
-	generation                   int
+	db                          *store.DB
+	ask                         *questionPicker
+	questionTitles              map[string]string
+	client                      string
+	live                        attention.Snapshot
+	list                        int
+	detail, cardOffset          int
+	prefix                      bool
+	lists                       [listCount]dashboardList
+	searching, loading, reading bool
+	adding, removing            bool
+	deleting                    *item
+	input, project              string
+	pins                        []string
+	trees, agentTrees           map[string]item
+	folded                      map[string]bool
+	conversations               []transcript.Conversation
+	providerIndex               int
+	counts                      map[string]int
+	limits                      limitsMsg
+	limitsChecked               time.Time
+	latest                      map[string]transcript.Conversation
+	notice                      string
+	width, height, offset       int
+	preview                     dashboardPreview
+	inspecting                  bool
+	generation                  int
 }
 
 type dashboardPreview struct {
@@ -111,19 +132,16 @@ func Dashboard(db *store.DB, client string) error {
 	d := &dashboard{db: db, client: client, live: s}
 	d.refreshAgentTrees()
 	d.filter("")
+	d.loadProjects("")
 	_, err = tea.NewProgram(d, tea.WithColorProfile(colorprofile.TrueColor)).Run()
 	return err
 }
 
-func (d *dashboard) current() dashboardRow {
-	if len(d.rows) == 0 {
-		return dashboardRow{}
-	}
-	return d.rows[d.index]
-}
+func (d *dashboard) active() *dashboardList { return &d.lists[d.list] }
+func (d *dashboard) current() dashboardRow  { return d.active().current() }
 
-func (d *dashboard) matches(r dashboardRow) bool {
-	if d.query != "" {
+func (d *dashboard) matches(r dashboardRow, query string) bool {
+	if query != "" {
 		text := strings.ToLower(strings.Join([]string{r.title, r.app, r.path, r.branch, r.parent, r.run.StateLabel(), r.conversation.ID}, " "))
 		if r.run.ID != "" {
 			text += " " + agentLabel(r.run.StateLabel())
@@ -134,7 +152,7 @@ func (d *dashboard) matches(r dashboardRow) bool {
 				text += " " + strings.ToLower(d.questionTitles[r.run.Conversation])
 			}
 		}
-		for word := range strings.FieldsSeq(strings.ToLower(d.query)) {
+		for word := range strings.FieldsSeq(strings.ToLower(query)) {
 			if !strings.Contains(text, word) {
 				return false
 			}
@@ -143,34 +161,37 @@ func (d *dashboard) matches(r dashboardRow) bool {
 	return true
 }
 
-func (d *dashboard) filter(keep string) {
-	d.rows = nil
-	d.index = 0
-	switch d.tab {
-	case projectsTab:
-		d.addProjects()
-	case conversationsTab:
+func (d *dashboard) filter(keep string) { d.filterList(d.list, keep) }
+
+func (d *dashboard) filterList(list int, keep string) {
+	l := &d.lists[list]
+	l.rows = nil
+	l.index = 0
+	switch list {
+	case projectsList:
+		d.addProjects(l)
+	case historyList:
 		d.counts = make(map[string]int)
 		for _, c := range d.conversations {
 			if d.project != "" && !d.inProject(c.Directory) {
 				continue
 			}
 			row := dashboardRow{key: c.Provider + "/" + c.ID, title: c.Title, path: c.Directory, app: c.Provider, conversation: c}
-			if !d.matches(row) {
+			if !d.matches(row, l.query) {
 				continue
 			}
 			d.counts[""]++
 			d.counts[c.Provider]++
 			if app := historyProviders[d.providerIndex]; app == "" || app == c.Provider {
-				d.rows = append(d.rows, row)
+				l.rows = append(l.rows, row)
 			}
 		}
 	default:
-		d.addAgents()
+		d.addAgents(l)
 	}
-	for i, r := range d.rows {
+	for i, r := range l.rows {
 		if r.key == keep {
-			d.index = i
+			l.index = i
 			break
 		}
 	}
@@ -201,7 +222,7 @@ func (d *dashboard) refreshAgentTrees() {
 	}
 }
 
-func (d *dashboard) addAgents() {
+func (d *dashboard) addAgents(l *dashboardList) {
 	best := make(map[string]attention.Run)
 	for _, run := range d.live.Runs {
 		if run.Command != "" || !provider.Supported(run.Provider) {
@@ -214,17 +235,17 @@ func (d *dashboard) addAgents() {
 		if p.Question {
 			row.title = "Question " + run.Pane
 		}
-		if !d.matches(row) {
+		if !d.matches(row, l.query) {
 			continue
 		}
-		d.rows = append(d.rows, row)
+		l.rows = append(l.rows, row)
 		if prev, ok := best[group]; !ok || run.Compare(prev) < 0 {
 			best[group] = run
 		}
 	}
 	// Promote the whole project for a pending request. Keep equally busy
 	// projects in a stable order as their individual agents change state.
-	slices.SortFunc(d.rows, func(a, b dashboardRow) int {
+	slices.SortFunc(l.rows, func(a, b dashboardRow) int {
 		if a.parent != b.parent {
 			x, y := best[a.parent], best[b.parent]
 			if x.Pending() || y.Pending() {
@@ -251,7 +272,7 @@ func (d *dashboard) Init() tea.Cmd { return tea.Batch(watchActivity(d.db), d.ins
 
 func (d *dashboard) inspect(reset bool) tea.Cmd {
 	if reset {
-		d.offset = 0
+		d.offset, d.cardOffset = 0, 0
 		d.preview = dashboardPreview{}
 	}
 	d.generation++
@@ -261,7 +282,7 @@ func (d *dashboard) inspect(reset bool) tea.Cmd {
 		d.reading = false
 		return nil
 	}
-	if d.tab == projectsTab {
+	if d.list == projectsList {
 		row.run = d.projectAgent(row.path)
 		row.app = row.run.Provider
 		row.conversation = d.latest[row.path]
@@ -270,7 +291,7 @@ func (d *dashboard) inspect(reset bool) tea.Cmd {
 			return nil
 		}
 	}
-	project := d.tab == projectsTab
+	project := d.list == projectsList
 	d.inspecting = true
 	previous := d.preview
 	return func() tea.Msg {
@@ -339,16 +360,13 @@ func (d *dashboard) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return d, next
 		}
 		d.live = k.snapshot
-		if d.tab == conversationsTab && !d.loading && time.Since(d.limitsChecked) >= time.Minute {
+		if d.list == historyList && !d.loading && time.Since(d.limitsChecked) >= time.Minute {
 			return d, tea.Batch(next, d.readLimits())
 		}
-		if d.tab == projectsTab && !d.inspecting {
-			return d, tea.Batch(next, d.inspect(false))
-		}
-		if d.tab == agentsTab {
+		if d.list != historyList {
 			before := d.current()
 			d.refreshAgentTrees()
-			d.filter(before.key)
+			d.filterList(agentsList, d.lists[agentsList].current().key)
 			after := d.current()
 			changed := before.key != after.key || before.run.Conversation != after.run.Conversation
 			if changed || (after.run.State == "permission" && before.run.State != "permission") {
@@ -364,12 +382,12 @@ func (d *dashboard) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case historyMsg:
 		d.loading = false
 		d.conversations, d.latest = k.list, k.latest
-		if d.tab == projectsTab || d.tab == conversationsTab {
+		if d.list != agentsList {
 			if k.err != nil {
 				d.notice = "Some history unavailable · " + k.err.Error()
 			}
 			d.filter(d.current().key)
-			if d.tab == conversationsTab {
+			if d.list == historyList {
 				return d, tea.Batch(d.inspect(true), d.readLimits())
 			}
 			return d, d.inspect(true)
@@ -394,24 +412,81 @@ func (d *dashboard) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		} else if d.adding {
 			d.input += clean(k.Content)
 		} else if d.searching || d.typeToFilter() {
-			return d, d.setQuery(d.query + clean(k.Content))
+			return d, d.setQuery(d.active().query + clean(k.Content))
 		}
 	}
 	return d, nil
 }
 
 func (d *dashboard) typeToFilter() bool {
-	return d.tab != conversationsTab && !d.reading && !d.adding && !d.removing && d.deleting == nil
+	return d.list != historyList && d.detail == 0 && !d.reading && !d.adding && !d.removing && d.deleting == nil
 }
 
 func (d *dashboard) setQuery(query string) tea.Cmd {
 	before := d.current().key
-	d.query = query
+	d.active().query = query
 	d.filter("")
 	if before == d.current().key {
 		return nil
 	}
 	return d.inspect(true)
+}
+
+func (d *dashboard) showHistory(project string) tea.Cmd {
+	d.project, d.list, d.reading = project, historyList, false
+	d.detail, d.providerIndex = 0, 0
+	d.active().query = ""
+	d.filter("")
+	return tea.Batch(d.inspect(true), d.loadHistory())
+}
+
+func (d *dashboard) focusedBox() int {
+	if d.detail != 0 {
+		return d.detail
+	}
+	return d.list + 1
+}
+
+func (d *dashboard) focusBox(number int) tea.Cmd {
+	d.reading = false
+	d.offset, d.cardOffset = 0, 0
+	if number == detailsBox || number == conversationBox {
+		d.detail = number
+		return nil
+	}
+	d.detail = 0
+	if d.list == number-1 {
+		return nil
+	}
+	d.list = number - 1
+	if d.list == projectsList {
+		return tea.Batch(d.inspect(true), d.loadHistory())
+	}
+	return d.inspect(true)
+}
+
+func (d *dashboard) detailKey(key string) tea.Cmd {
+	switch key {
+	case "esc", "ctrl+h":
+		d.detail, d.cardOffset = 0, 0
+	case "space", "enter", "ctrl+l":
+		if d.detail == conversationBox && d.current().key != "" {
+			d.reading = true
+			d.offset = 0
+		}
+	case "ctrl+j", "ctrl+k", "pgup", "pgdown", "ctrl+u", "ctrl+d", "home", "end":
+		if d.width < 34 || d.height < 16 {
+			return nil
+		}
+		_, _, w, h := d.dimensions()
+		details, history := d.projectCards(w, h)
+		card := details
+		if d.detail == conversationBox {
+			card = history
+		}
+		d.cardOffset = scrollPosition(key, d.cardOffset, card.height, len(card.lines))
+	}
+	return nil
 }
 
 func (d *dashboard) key(k tea.KeyPressMsg) tea.Cmd {
@@ -458,29 +533,52 @@ func (d *dashboard) key(k tea.KeyPressMsg) tea.Cmd {
 		}
 		return nil
 	}
+	if d.prefix {
+		d.prefix = false
+		if key == "n" || key == "p" {
+			if d.list == historyList {
+				d.project, d.list, d.reading = "", agentsList, false
+				d.refreshAgentTrees()
+				d.filter(d.current().key)
+				return d.inspect(true)
+			}
+			return d.showHistory("")
+		}
+		return nil
+	}
+	if key == "ctrl+a" && !d.searching {
+		d.prefix = true
+		return nil
+	}
+	if d.list != historyList && (d.reading || d.detail != 0 || d.active().query == "") {
+		switch key {
+		case "1", "2", "3", "4":
+			return d.focusBox(int(key[0] - '0'))
+		}
+	}
+	l := d.active()
 	if d.typeToFilter() || d.searching {
 		switch key {
 		case "esc":
-			if d.query == "" && !d.searching {
+			if l.query == "" && !d.searching {
 				return tea.Quit
 			}
 			d.searching = false
 			return d.setQuery("")
 		case "ctrl+u":
-			if d.query != "" || d.searching {
+			if l.query != "" || d.searching {
 				return d.setQuery("")
 			}
 		case "backspace":
-			return d.setQuery(back(d.query))
+			return d.setQuery(back(l.query))
 		case "enter":
 			if d.searching {
 				d.searching = false
 				return nil
 			}
 		default:
-			shortcut := key == "1" || key == "2" || key == "3" || key == "space"
-			if k.Text != "" && (d.searching || d.query != "" || !shortcut) {
-				return d.setQuery(d.query + k.Text)
+			if k.Text != "" && (d.searching || l.query != "" || key != "space") {
+				return d.setQuery(l.query + k.Text)
 			}
 		}
 		if d.searching {
@@ -491,53 +589,31 @@ func (d *dashboard) key(k tea.KeyPressMsg) tea.Cmd {
 		switch key {
 		case "esc", "space", "q", "ctrl+h":
 			d.reading = false
+			d.offset = 0
 			return nil
-		case "ctrl+k", "ctrl+j":
-			width, height := d.previewSize()
-			limit := max(0, len(d.previewLines(width))-height)
-			if key == "ctrl+k" {
-				d.offset = min(limit, d.offset+1)
-			} else {
-				d.offset = max(0, d.offset-1)
-			}
+		case "enter":
+			// Open the same selection as in the list.
+		default:
+			d.scrollPreview(key)
 			return nil
 		}
+	}
+	if !d.reading && d.detail != 0 {
+		return d.detailKey(key)
 	}
 	switch key {
 	case "esc", "q":
 		return tea.Quit
-	case "1", "2", "3", "tab", "shift+tab", "ctrl+o":
-		tab := d.tab
-		project := ""
-		switch key {
-		case "ctrl+o":
-			if d.tab != projectsTab || d.current().path == "" {
-				return nil
-			}
-			project = d.current().path
-			tab = conversationsTab
-		case "tab":
-			tab = (tab + 1) % 3
-		case "shift+tab":
-			tab = (tab + 2) % 3
-		default:
-			tab = int(key[0] - '1')
+	case "ctrl+o":
+		if d.list == projectsList && d.current().path != "" {
+			return d.showHistory(d.current().path)
 		}
-		d.query, d.project, d.tab, d.reading = "", project, tab, false
-		d.providerIndex = 0
-		if tab == agentsTab {
-			d.refreshAgentTrees()
+		if d.list == historyList && d.project != "" {
+			return d.showHistory("")
 		}
-		if tab == projectsTab {
-			d.loadProjects("")
-		} else {
-			d.filter("")
-		}
-		if tab == projectsTab || tab == conversationsTab {
-			return tea.Batch(d.inspect(true), d.loadHistory())
-		}
+		return nil
 	case "space":
-		if d.tab == projectsTab {
+		if d.list == projectsList {
 			d.foldProject("space")
 			return d.inspect(true)
 		}
@@ -546,19 +622,19 @@ func (d *dashboard) key(k tea.KeyPressMsg) tea.Cmd {
 		}
 		return nil
 	case "ctrl+n":
-		switch d.tab {
-		case agentsTab:
+		switch d.list {
+		case agentsList:
 			d.chooseQuestionProject()
-		case projectsTab:
+		case projectsList:
 			d.input = ""
 			d.adding = true
 		}
 		return nil
 	case "ctrl+x":
-		if d.tab == agentsTab && d.live.Panes[d.current().run.Pane].Question {
+		if d.list == agentsList && d.live.Panes[d.current().run.Pane].Question {
 			return d.closeQuestion(d.current().run)
 		}
-		if d.tab == projectsTab {
+		if d.list == projectsList {
 			target := d.projectTarget()
 			if target.sessionID != "" {
 				d.closeProject(target, false)
@@ -567,14 +643,14 @@ func (d *dashboard) key(k tea.KeyPressMsg) tea.Cmd {
 		}
 		return nil
 	case "ctrl+p":
-		d.removing = d.tab == projectsTab && slices.Contains(d.pins, d.current().path)
+		d.removing = d.list == projectsList && slices.Contains(d.pins, d.current().path)
 		return nil
 	case "ctrl+h", "ctrl+l":
-		if d.tab == agentsTab && key == "ctrl+l" {
+		if d.list == agentsList && key == "ctrl+l" {
 			d.reading = d.current().key != ""
 			return nil
 		}
-		if d.tab == conversationsTab && !d.reading {
+		if d.list == historyList {
 			step := 1
 			if key == "ctrl+h" {
 				step = -1
@@ -583,7 +659,7 @@ func (d *dashboard) key(k tea.KeyPressMsg) tea.Cmd {
 			d.filter(d.current().key)
 			return d.inspect(true)
 		}
-		if d.tab == projectsTab {
+		if d.list == projectsList {
 			if key == "ctrl+h" {
 				d.foldProject("left")
 			} else {
@@ -593,27 +669,23 @@ func (d *dashboard) key(k tea.KeyPressMsg) tea.Cmd {
 		}
 		return nil
 	case "ctrl+r", "r":
-		if d.tab == agentsTab {
-			d.agentTrees = nil
-			d.refreshAgentTrees()
-			d.filter(d.current().key)
-		}
-		if d.tab == conversationsTab {
+		if d.list == historyList {
 			return d.loadHistory()
 		}
-		if d.tab == projectsTab {
-			d.loadProjects(d.current().key)
-			return tea.Batch(d.inspect(true), d.loadHistory())
-		}
+		d.agentTrees = nil
+		d.refreshAgentTrees()
+		d.filterList(agentsList, d.lists[agentsList].current().key)
+		d.loadProjects(d.lists[projectsList].current().key)
+		return tea.Batch(d.inspect(true), d.loadHistory())
 	case "/":
-		d.searching = d.tab == conversationsTab && !d.reading
+		d.searching = d.list == historyList && !d.reading
 		return nil
 	case "ctrl+j":
-		d.index = min(d.index+1, max(0, len(d.rows)-1))
+		l.index = min(l.index+1, max(0, len(l.rows)-1))
 	case "ctrl+k":
-		d.index = max(0, d.index-1)
+		l.index = max(0, l.index-1)
 	case "pgup", "pgdown", "ctrl+u", "ctrl+d", "home", "end":
-		if d.tab == projectsTab && key == "ctrl+d" {
+		if d.list == projectsList && key == "ctrl+d" {
 			target := d.projectTarget()
 			if target.linked() {
 				d.input = ""
@@ -623,21 +695,17 @@ func (d *dashboard) key(k tea.KeyPressMsg) tea.Cmd {
 			}
 			return nil
 		}
-		width, height := d.previewSize()
-		limit := max(0, len(d.previewLines(width))-height)
-		d.offset = min(limit, max(0, d.offset-pageDelta(key, height)))
-		if key == "home" {
-			d.offset = limit
+		if d.list != historyList {
+			d.focusBox(conversationBox)
+			return d.detailKey(key)
 		}
-		if key == "end" {
-			d.offset = 0
-		}
+		d.scrollPreview(key)
 		return nil
 	case "enter":
 		if row := d.current(); row.key != "" {
 			if row.bare() {
 				d.foldProject("right")
-				d.index++
+				l.index++
 				return d.inspect(true)
 			}
 			cmd, err := d.open(row)
@@ -659,7 +727,7 @@ func (d *dashboard) open(row dashboardRow) (tea.Cmd, error) {
 	if err != nil {
 		return nil, err
 	}
-	if d.tab == projectsTab {
+	if d.list == projectsList {
 		if session := projectSession(s, row.path); session != "" {
 			return tea.Quit, tmux.Run("switch-client", "-c", d.client, "-t", session)
 		}
@@ -743,13 +811,33 @@ func projectPane(s attention.Snapshot, path string) attention.Pane {
 	return pane
 }
 
-func pageDelta(key string, height int) int {
+// The reader follows the end of the transcript as new messages arrive.
+func (d *dashboard) scrollPreview(key string) {
+	width, height := d.previewSize()
+	count := len(d.previewLines(width))
+	end := max(0, count-height)
+	d.offset = end - scrollPosition(key, end-d.offset, height, count)
+}
+
+func scrollPosition(key string, start, height, count int) int {
+	end := max(0, count-height)
+	start = min(end, max(0, start))
 	step := max(1, height-1)
-	if key == "ctrl+u" || key == "ctrl+d" {
+	switch key {
+	case "home":
+		return 0
+	case "end":
+		return end
+	case "ctrl+j", "ctrl+k":
+		step = 1
+	case "ctrl+u", "ctrl+d":
 		step = max(1, height/2)
+	case "pgup", "pgdown":
+	default:
+		return start
 	}
-	if key == "pgup" || key == "ctrl+u" {
-		return -step
+	if key == "ctrl+k" || key == "pgup" || key == "ctrl+u" {
+		return max(0, start-step)
 	}
-	return step
+	return min(end, start+step)
 }

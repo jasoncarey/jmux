@@ -82,7 +82,7 @@ func (d *dashboard) questionKey(k tea.KeyPressMsg) tea.Cmd {
 			return nil
 		}
 		d.ask = nil
-		d.query = ""
+		d.active().query = ""
 		d.reading = false
 		return cmd
 	default:
@@ -211,7 +211,7 @@ func (d *dashboard) afterQuestion(msg questionClosed) tea.Cmd {
 		d.notice = "Question · " + msg.err.Error()
 	}
 	d.live = s
-	if d.tab == agentsTab {
+	if d.list == agentsList {
 		d.refreshAgentTrees()
 		keep := ""
 		for _, r := range s.Runs {

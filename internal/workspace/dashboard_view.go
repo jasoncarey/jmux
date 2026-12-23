@@ -8,7 +8,6 @@ import (
 	"regexp"
 	"slices"
 	"strings"
-	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
@@ -96,17 +95,28 @@ func dashboardBox(body []string, w, h int, color shade) []string {
 	return append(lines, tint(w, color, "╰"+bar+"╯"))
 }
 
-var tabNames = [...]string{"Agents", "Projects", "Conversations"}
+func (d *dashboard) numberedBox(number int, body []string, w, h int) []string {
+	color := border
+	title := fmt.Sprintf("[%d]", number)
+	badge := tint(3, lavender, title)
+	if d.focusedBox() == number {
+		color = sky
+		badge = paint(3, canvas, sky, title)
+	}
+	lines := dashboardBox(body, w, h, color)
+	lines[0] = tint(2, color, "╭─") + badge + tint(w-5, color, strings.Repeat("─", w-6)+"╮")
+	return lines
+}
 
-func (d *dashboard) listHeading(w int) string {
-	if d.tab == agentsTab {
+func (d *dashboard) listHeading(list, w int) string {
+	if list == agentsList {
 		return d.agentHeading(w)
 	}
-	if d.tab == conversationsTab {
+	if list == historyList {
 		return d.historyHeading(w)
 	}
-	total := len(d.rows)
-	for _, row := range d.rows {
+	total := len(d.lists[list].rows)
+	for _, row := range d.lists[list].rows {
 		if row.parent != "" {
 			total--
 		}
@@ -114,38 +124,39 @@ func (d *dashboard) listHeading(w int) string {
 	return tint(11, lavender, " Projects  ") + tint(w-11, label, fmt.Sprintf("(%d)", total))
 }
 
-func (d *dashboard) listBox(w, h int) []string {
+func (d *dashboard) listBox(list, w, h int) []string {
+	l := &d.lists[list]
 	width := w - 2
-	lines := []string{d.listHeading(width)}
+	lines := []string{d.listHeading(list, width)}
 	var limits []string
-	if d.tab == conversationsTab && h >= 10 {
+	if list == historyList && h >= 10 {
 		limits = d.accountLines(width)
 	}
 	if h >= 8 {
 		lines = append(lines, "")
 	}
-	if len(d.rows) == 0 {
-		empty := [...]string{"No tracked agents", "No pinned projects", "No local conversations"}[d.tab]
-		if d.tab == conversationsTab && d.loading {
+	if len(l.rows) == 0 {
+		empty := [...]string{"No tracked agents", "No pinned projects", "No local conversations"}[list]
+		if list == historyList && d.loading {
 			empty = "Reading local history…"
-		} else if d.query != "" {
+		} else if l.query != "" {
 			empty = "No matches"
 		}
 		lines = append(lines, tint(width, label, " "+empty))
 	}
 	count := h - 2 - len(lines) - len(limits)
-	if d.tab == agentsTab && len(d.rows) > 0 {
+	if list == agentsList && len(l.rows) > 0 {
 		lines = append(lines, d.agentList(width, count)...)
-		return dashboardBox(lines, w, h, lavender)
+		return d.numberedBox(list+1, lines, w, h)
 	}
-	start := max(0, min(d.index-count/2, len(d.rows)-count))
-	for i := start; i < min(len(d.rows), start+count); i++ {
-		r := d.rows[i]
+	start := max(0, min(l.index-count/2, len(l.rows)-count))
+	for i := start; i < min(len(l.rows), start+count); i++ {
+		r := l.rows[i]
 		mark, fg := "  ", bodyText
-		if i == d.index {
+		if i == l.index && list == d.list {
 			mark, fg = " ▌", lavender
 		}
-		if d.tab == projectsTab {
+		if list == projectsList {
 			lines = append(lines, d.projectLine(i, width, mark))
 			continue
 		}
@@ -161,7 +172,10 @@ func (d *dashboard) listBox(w, h int) []string {
 		lines = append(lines, make([]string, h-2-len(lines)-len(limits))...)
 		lines = append(lines, limits...)
 	}
-	return dashboardBox(lines, w, h, lavender)
+	if list == historyList {
+		return dashboardBox(lines, w, h, lavender)
+	}
+	return d.numberedBox(list+1, lines, w, h)
 }
 
 type dashboardLine struct {
@@ -201,7 +215,7 @@ func (d *dashboard) previewLines(width int) []dashboardLine {
 	row := d.current()
 	switch {
 	case row.key == "":
-		if d.tab == agentsTab {
+		if d.list == agentsList {
 			add(label, "Start an agent with jmux run codex or jmux run claude.")
 		}
 	case d.preview.generation == 0 && d.generation != 0:
@@ -209,6 +223,7 @@ func (d *dashboard) previewLines(width int) []dashboardLine {
 	case d.preview.err != nil:
 		add(red, d.preview.err.Error())
 	case len(d.preview.Messages) > 0:
+		app := cmp.Or(d.preview.thread.Provider, row.app)
 		for i, m := range d.preview.Messages {
 			if i > 0 {
 				add(label, "")
@@ -216,7 +231,7 @@ func (d *dashboard) previewLines(width int) []dashboardLine {
 			if m.Role == "user" {
 				add(peach, "You")
 			} else {
-				add(agentTint(row.app), providerName(row.app))
+				add(agentTint(app), providerName(app))
 			}
 			text := m.Text
 			if !d.reading {
@@ -224,7 +239,7 @@ func (d *dashboard) previewLines(width int) []dashboardLine {
 			}
 			add(bodyText, text)
 		}
-	case d.tab == agentsTab:
+	case d.list == agentsList:
 		text := cleanBody(ansi.Strip(d.preview.screen))
 		if !d.reading {
 			text = compactLinks(text)
@@ -245,14 +260,19 @@ func (d *dashboard) dimensions() (left, top, w, h int) {
 		return
 	}
 	if d.width < 80 {
+		if d.list != historyList {
+			top = min(14, max(9, h/2), h-6)
+			h -= top
+			return
+		}
 		top = min(7, d.height/3)
-		if d.tab == conversationsTab && d.height >= 24 {
+		if d.height >= 24 {
 			top = 10
 		}
 		h -= top
 	} else {
 		left = min(68, d.width*45/100)
-		if d.tab == projectsTab {
+		if d.list != historyList {
 			left = d.width * 55 / 100
 		}
 		w -= left + 2
@@ -281,37 +301,16 @@ func (d *dashboard) previewSize() (int, int) {
 }
 
 func (d *dashboard) detailBox(w, h int) []string {
-	if d.tab == projectsTab {
+	if d.list != historyList && !d.reading {
 		return d.projectBox(w, h)
 	}
 	r := d.current()
 	width, height := d.previewSize()
-	title := tabNames[d.tab]
+	title := "Conversations"
 	meta := tint(w-2, bodyText, "")
 	if r.key != "" {
-		title = providerName(r.app) + "  ·  " + r.title
+		title = providerName(cmp.Or(d.preview.thread.Provider, r.app)) + "  ·  " + r.title
 		meta = tint(w-2, bodyText, " Updated   "+r.conversation.Updated.Format("02 Jan 2006   15:04"))
-		if d.tab == agentsTab {
-			role := "Agent"
-			if d.live.Panes[r.run.Pane].Question {
-				role = "Question"
-			} else if r.run.Reviewer {
-				role = "Reviewer"
-			}
-			changed := time.Unix(int64(r.run.Changed), 0)
-			age := max(0, time.Since(changed).Truncate(time.Second))
-			when := age.String() + " ago"
-			if age >= 24*time.Hour {
-				when = changed.Format("02 Jan 15:04")
-			}
-			state, color := agentState(r.run)
-			detail := fmt.Sprintf("  ·  %s %s  ·  %s", role, r.run.Pane, when)
-			if r.run.WaitingForFirstHook() {
-				detail = "  ·  check /hooks after first prompt"
-			}
-			n := 1 + ansi.StringWidth(state)
-			meta = tint(n, color, " "+state) + tint(w-2-n, bodyText, detail)
-		}
 	}
 	var out, body []string
 	heading := tint(w-2, lavender, " "+title)
@@ -336,27 +335,31 @@ func (d *dashboard) detailBox(w, h int) []string {
 func (d *dashboard) header(w int) string {
 	var text strings.Builder
 	text.WriteString(paint(7, mauve, logoBG, "  jmux"))
-	names := tabNames
-	if w < 52 {
-		names = [...]string{"Live", "Pins", "Chat"}
+	active := "Agents"
+	if d.list == historyList {
+		active = "Conversations"
 	}
-	for i, name := range names {
-		color := label
-		if i == d.tab {
-			color = lavender
+	for _, name := range []string{"Agents", "Conversations"} {
+		tab := "  " + name + " "
+		if name == active {
+			text.WriteString(paint(len(tab), canvas, lavender, tab))
+		} else {
+			text.WriteString(tint(len(tab), label, tab))
 		}
-		tab := fmt.Sprintf(" [%d] %s", i+1, name)
-		if w >= 52 {
-			tab += " "
-		}
-		text.WriteString(tint(len(tab), color, tab))
 	}
-	return text.String() + tint(w-ansi.StringWidth(text.String()), label, "")
+	rest := w - ansi.StringWidth(text.String())
+	hint := "ctrl+a n/p "
+	if rest < len(hint) {
+		hint = ""
+	}
+	return text.String() + tint(rest-len(hint), label, "") + tint(len(hint), peach, hint)
 }
 
 func (d *dashboard) status() (shade, string) {
 	r := d.current()
 	switch {
+	case d.prefix:
+		return peach, "n next tab   ·   p previous tab"
 	case d.notice != "":
 		return red, d.notice
 	case d.adding:
@@ -370,18 +373,18 @@ func (d *dashboard) status() (shade, string) {
 		}
 		return rose, action + " · " + shortDir(d.deleting.path) + "?"
 	case d.searching:
-		return sky, "/ " + d.query + "▏"
-	case d.typeToFilter() && d.query != "":
-		return sky, "Filter   " + d.query + "▏"
-	case d.query != "":
-		return label, "Filter   " + d.query
-	case d.tab == projectsTab:
+		return sky, "/ " + d.active().query + "▏"
+	case d.typeToFilter() && d.active().query != "":
+		return sky, "Filter   " + d.active().query + "▏"
+	case d.active().query != "":
+		return label, "Filter   " + d.active().query
+	case d.list == projectsList:
 		return label, "Local pins   ·   " + shortDir(pinsLocation(os.Getenv("HOME")))
-	case d.loading && d.tab == conversationsTab:
+	case d.loading && d.list == historyList:
 		return label, "Reading local history…"
 	case d.project != "":
-		return mint, "Local history   ·   " + shortDir(d.project) + "   ·   3 all projects"
-	case d.tab == conversationsTab:
+		return mint, "Local history   ·   " + shortDir(d.project) + "   ·   ctrl+o all projects"
+	case d.list == historyList:
 		return mint, "Local history   ·   " + shortDir(r.path)
 	case len(d.preview.Messages) > 0:
 		return mint, "● Local transcript   ·   " + cmp.Or(d.live.Summary(), "No alerts")
@@ -391,9 +394,9 @@ func (d *dashboard) status() (shade, string) {
 }
 
 func (d *dashboard) footer(w int) string {
-	action := [...]string{"jump", "open", "resume"}[d.tab]
+	action := [...]string{"jump", "open", "resume"}[d.list]
 	keys := []shortcut{{"enter", action}, {"ctrl+j/k", "move"}}
-	if d.tab == agentsTab {
+	if d.list == agentsList {
 		if d.live.Panes[d.current().run.Pane].Question {
 			action = "chat"
 			keys[0].action = action
@@ -402,14 +405,14 @@ func (d *dashboard) footer(w int) string {
 		keys = append(keys, shortcut{"ctrl+n", "ask"})
 	}
 	if d.typeToFilter() {
-		if d.query == "" {
+		if d.active().query == "" {
 			keys = append(keys, shortcut{"type", "to filter"})
 		} else {
 			keys = append(keys, shortcut{"esc", "clear"})
 		}
 	}
-	switch d.tab {
-	case projectsTab:
+	switch d.list {
+	case projectsList:
 		row := d.current()
 		if row.bare() {
 			keys[0].action = "worktrees"
@@ -420,7 +423,7 @@ func (d *dashboard) footer(w int) string {
 		if row.parent != "" {
 			keys = append(keys, shortcut{"ctrl+d", "delete worktree"})
 		}
-		if (row.hasChildren || row.parent != "") && d.query == "" {
+		if (row.hasChildren || row.parent != "") && d.active().query == "" {
 			keys = append(keys, shortcut{"ctrl+h/l", "fold/expand"})
 		}
 		keys = append(keys, shortcut{"ctrl+n", "add"})
@@ -428,21 +431,26 @@ func (d *dashboard) footer(w int) string {
 			keys = append(keys, shortcut{"ctrl+p", "unpin"})
 		}
 		keys = append(keys, shortcut{"ctrl+o", "chats"})
-	case conversationsTab:
+	case historyList:
 		keys = append(keys, shortcut{"ctrl+h/l", "agent"}, shortcut{"space", "read"}, shortcut{"/", "filter"})
-	case agentsTab:
+	case agentsList:
 		keys = append(keys, shortcut{"ctrl+l", "read"})
 	}
-	if d.query == "" || d.tab == conversationsTab {
+	if d.active().query == "" || d.list == historyList {
 		keys = append(keys, shortcut{"esc", "exit"})
 	}
-	if d.tab != projectsTab {
+	if d.list != projectsList {
 		keys = append(keys, shortcut{"pgup/dn", "scroll"})
 	}
 	keys = append(keys, shortcut{"ctrl+r", "refresh"})
 	switch {
 	case d.reading:
 		keys = []shortcut{{"ctrl+h", "back"}, {"ctrl+j/k", "scroll"}, {"home/end", "first/last"}, {"enter", action}}
+	case d.detail != 0:
+		keys = []shortcut{{"ctrl+j/k", "scroll"}, {"esc", "back"}}
+		if d.detail == conversationBox {
+			keys = append(keys, shortcut{"space", "read"})
+		}
 	case d.searching:
 		keys = []shortcut{{"enter", "apply"}, {"esc", "clear"}}
 	case d.adding:
@@ -469,6 +477,21 @@ func (d *dashboard) footer(w int) string {
 	return footer.String() + tint(w, label, "")
 }
 
+func (d *dashboard) leftBoxes(w, h int) []string {
+	if d.list == historyList {
+		return d.listBox(historyList, w, h)
+	}
+	if h < 9 {
+		active := d.listBox(d.list, w, h-1)
+		if d.list == agentsList {
+			return append(active, tint(w, label, "  [2] Projects"))
+		}
+		return append([]string{tint(w, label, "  [1] Agents")}, active...)
+	}
+	top := (h + 1) / 2
+	return append(d.listBox(agentsList, w, top), d.listBox(projectsList, w, h-top)...)
+}
+
 func (d *dashboard) View() tea.View {
 	w, h := d.width, d.height
 	if w < 34 || h < 16 {
@@ -482,12 +505,12 @@ func (d *dashboard) View() tea.View {
 	left, top, dw, dh := d.dimensions()
 	details := d.detailBox(dw, dh)
 	if left > 0 {
-		for i, line := range d.listBox(left, dh) {
+		for i, line := range d.leftBoxes(left, dh) {
 			lines = append(lines, gap+line+gap+gap+details[i]+gap)
 		}
 	} else {
 		if top > 0 {
-			for _, line := range d.listBox(w-2, top) {
+			for _, line := range d.leftBoxes(w-2, top) {
 				lines = append(lines, gap+line+gap)
 			}
 		}

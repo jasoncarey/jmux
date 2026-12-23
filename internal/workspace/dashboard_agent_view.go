@@ -38,13 +38,13 @@ func agentState(run attention.Run) (string, shade) {
 }
 
 func (d *dashboard) agentHeading(w int) string {
-	title := fmt.Sprintf(" Agents  (%d)", len(d.rows))
+	title := fmt.Sprintf(" Agents  (%d)", len(d.lists[agentsList].rows))
 	var line strings.Builder
 	line.WriteString(tint(len(title), lavender, title))
 	left := w - len(title)
 	totals := make(map[string]int)
 	var states []attention.Run
-	for _, row := range d.rows {
+	for _, row := range d.lists[agentsList].rows {
 		name := agentLabel(row.run.StateLabel())
 		if totals[name] == 0 {
 			states = append(states, row.run)
@@ -68,10 +68,11 @@ func (d *dashboard) agentHeading(w int) string {
 // Only agents are selectable. Reserve room for the project heading even
 // when the visible list starts in the middle of a long group.
 func (d *dashboard) agentList(width, height int) []string {
-	start, used := d.index, 2
+	agents := &d.lists[agentsList]
+	start, used := agents.index, 2
 	for start > 0 {
 		cost := 1
-		if d.rows[start-1].parent != d.rows[start].parent {
+		if agents.rows[start-1].parent != agents.rows[start].parent {
 			cost++
 		}
 		if used+cost > height {
@@ -81,9 +82,9 @@ func (d *dashboard) agentList(width, height int) []string {
 		start--
 	}
 	var lines []string
-	for i := start; i < len(d.rows) && len(lines) < height; i++ {
-		r := d.rows[i]
-		if i == start || r.parent != d.rows[i-1].parent {
+	for i := start; i < len(agents.rows) && len(lines) < height; i++ {
+		r := agents.rows[i]
+		if i == start || r.parent != agents.rows[i-1].parent {
 			if len(lines)+2 > height {
 				break
 			}
@@ -100,9 +101,9 @@ func (d *dashboard) agentList(width, height int) []string {
 }
 
 func (d *dashboard) agentLine(i, width int) string {
-	r := d.rows[i]
+	r := d.lists[agentsList].rows[i]
 	mark := ""
-	if i == d.index {
+	if d.list == agentsList && i == d.lists[agentsList].index {
 		mark = " ▌"
 	}
 	left := tint(4, peach, mark) + tint(8, agentTint(r.app), providerName(r.app))
