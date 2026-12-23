@@ -17,7 +17,6 @@ type shade uint32
 type shortcut struct{ key, action string }
 
 const (
-	logoBG   shade = 0x16161e
 	red      shade = 0xf7768e
 	canvas   shade = 0x1e1e2e
 	border   shade = 0x454559
@@ -32,12 +31,19 @@ const (
 
 func (s shade) rgb() string { return fmt.Sprintf("%d;%d;%d", s>>16, s>>8&255, s&255) }
 
-func paint(width int, fg, bg shade, text string) string {
+func foreground(width int, color shade, text string) string {
 	if width < 1 {
 		return ""
 	}
 	text = ansi.Truncate(strings.ToValidUTF8(clean(text), "�"), width, "…")
-	return "\033[38;2;" + fg.rgb() + ";48;2;" + bg.rgb() + "m" + text + strings.Repeat(" ", max(0, width-ansi.StringWidth(text))) + "\033[0m"
+	return "\033[38;2;" + color.rgb() + "m" + text + strings.Repeat(" ", max(0, width-ansi.StringWidth(text))) + "\033[0m"
+}
+
+func paint(width int, fg, bg shade, text string) string {
+	if width < 1 {
+		return ""
+	}
+	return "\033[48;2;" + bg.rgb() + "m" + foreground(width, fg, text)
 }
 
 func cleanBody(text string) string {
@@ -56,7 +62,7 @@ func providerName(s string) string {
 }
 
 func tint(w int, color shade, text string) string {
-	line := paint(w, color, canvas, text)
+	line := foreground(w, color, text)
 	switch color {
 	case lavender, peach, mauve, sky:
 		if w > 0 {
@@ -334,7 +340,7 @@ func (d *dashboard) detailBox(w, h int) []string {
 
 func (d *dashboard) header(w int) string {
 	var text strings.Builder
-	text.WriteString(paint(7, mauve, logoBG, "  jmux"))
+	text.WriteString(tint(7, mauve, "  jmux"))
 	active := "Agents"
 	if d.list == historyList {
 		active = "Conversations"

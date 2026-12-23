@@ -162,7 +162,8 @@ func (d *dashboard) startQuestion(path string) (tea.Cmd, error) {
 		"bind-key", "-T", "jmux-question", "Escape", "if-shell", "-F", "#{==:#{client_pid},#{@jmux_popup}}", "detach-client", "send-keys Escape", ";",
 		"set-option", "-t", session, "key-table", "jmux-question", ";",
 		"set-option", "-t", session, "status", "on", ";",
-		"set-option", "-t", session, "status-format[0]", "#[bg=#1e1e2e,fg=#cba6f7,bold]  Claude  #[fg=#cdd6f4]#{b:session_path}   #[fg=#fab387]esc #[fg=#a6adc8]hide question")
+		"set-option", "-t", session, "status-style", "bg=default", ";",
+		"set-option", "-t", session, "status-format[0]", "#[fg=#cba6f7,bold]  Claude  #[fg=#cdd6f4]#{b:session_path}   #[fg=#fab387]esc #[fg=#a6adc8]hide question")
 	if err != nil {
 		_ = tmux.Run("kill-pane", "-t", pane)
 		return nil, err
