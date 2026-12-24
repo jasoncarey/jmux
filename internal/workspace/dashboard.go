@@ -15,6 +15,7 @@ import (
 	"github.com/charmbracelet/colorprofile"
 	"github.com/jasoncarey/jmux/internal/attention"
 	"github.com/jasoncarey/jmux/internal/command"
+	"github.com/jasoncarey/jmux/internal/note"
 	"github.com/jasoncarey/jmux/internal/provider"
 	"github.com/jasoncarey/jmux/internal/store"
 	"github.com/jasoncarey/jmux/internal/tmux"
@@ -41,6 +42,7 @@ const (
 const (
 	detailsBox      = 3
 	conversationBox = 4
+	notesBox        = 5
 )
 
 type dashboardList struct {
@@ -87,6 +89,10 @@ type dashboard struct {
 }
 
 type dashboardPreview struct {
+	notes      string
+	notesErr   error
+	notesWidth int
+	notesLines []string
 	expanded   bool
 	generation int
 	screen     string
@@ -286,44 +292,54 @@ func (d *dashboard) inspect(reset bool) tea.Cmd {
 		row.run = d.projectAgent(row.path)
 		row.app = row.run.Provider
 		row.conversation = d.latest[row.path]
-		if row.run.Conversation == "" && row.conversation.ID == "" {
-			d.preview = dashboardPreview{}
-			return nil
-		}
 	}
 	project := d.list == projectsList
+	path := d.notePath()
 	d.inspecting = true
 	previous := d.preview
 	return func() tea.Msg {
-		p := dashboardPreview{generation: gen}
-		c := row.conversation
-		// Approval prompts live in the terminal and may not be in the transcript.
-		if row.run.Conversation != "" && (project || (row.run.State != "permission" && row.run.State != "failed")) {
-			if live, ok := transcript.Live(row.app, row.run.Conversation, previous.thread); ok {
-				c = live
+		p := readConversation(row, project, previous, gen)
+		if path != "" {
+			p.notes, p.notesErr = note.Worktree(d.db, path)
+			if p.notes == previous.notes {
+				p.notesWidth, p.notesLines = previous.notesWidth, previous.notesLines
+			} else {
+				p.notesWidth, p.notesLines = 0, nil
 			}
 		}
-		if c.ID != "" {
-			if previous.thread == c && previous.err == nil {
-				previous.generation = gen
-				return previous
-			}
-			p.thread = c
-			p.Thread, p.err = c.Read()
-			if p.err == nil && len(p.Messages) > 0 {
-				return p
-			}
-		}
-		if project || row.run.Pane == "" {
-			return p
-		}
-		p = dashboardPreview{generation: gen}
-		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-		defer cancel()
-		p.screen, p.err = command.LimitedOutput(ctx, 256<<10, "tmux", "capture-pane", "-p", "-J", "-S", "-200", "-t", row.run.Pane)
-		p.screen = strings.TrimSpace(p.screen)
 		return p
 	}
+}
+
+func readConversation(row dashboardRow, project bool, previous dashboardPreview, gen int) dashboardPreview {
+	p := dashboardPreview{generation: gen}
+	c := row.conversation
+	// Approval prompts live in the terminal and may not be in the transcript.
+	if row.run.Conversation != "" && (project || (row.run.State != "permission" && row.run.State != "failed")) {
+		if live, ok := transcript.Live(row.app, row.run.Conversation, previous.thread); ok {
+			c = live
+		}
+	}
+	if c.ID != "" {
+		if previous.thread == c && previous.err == nil {
+			previous.generation = gen
+			return previous
+		}
+		p.thread = c
+		p.Thread, p.err = c.Read()
+		if p.err == nil && len(p.Messages) > 0 {
+			return p
+		}
+	}
+	if project || row.run.Pane == "" {
+		return p
+	}
+	p = dashboardPreview{generation: gen}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	p.screen, p.err = command.LimitedOutput(ctx, 256<<10, "tmux", "capture-pane", "-p", "-J", "-S", "-200", "-t", row.run.Pane)
+	p.screen = strings.TrimSpace(p.screen)
+	return p
 }
 
 func (d *dashboard) loadHistory() tea.Cmd {
@@ -349,6 +365,11 @@ func (d *dashboard) loadHistory() tea.Cmd {
 
 func (d *dashboard) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch k := msg.(type) {
+	case notesClosed:
+		if k.err != nil {
+			d.notice = k.err.Error()
+		}
+		return d, d.inspect(true)
 	case questionClosed:
 		return d, d.afterQuestion(k)
 	case tea.WindowSizeMsg:
@@ -450,7 +471,7 @@ func (d *dashboard) focusedBox() int {
 func (d *dashboard) focusBox(number int) tea.Cmd {
 	d.reading = false
 	d.offset, d.cardOffset = 0, 0
-	if number == detailsBox || number == conversationBox {
+	if number >= detailsBox {
 		d.detail = number
 		return nil
 	}
@@ -479,11 +500,7 @@ func (d *dashboard) detailKey(key string) tea.Cmd {
 			return nil
 		}
 		_, _, w, h := d.dimensions()
-		details, history := d.projectCards(w, h)
-		card := details
-		if d.detail == conversationBox {
-			card = history
-		}
+		card := d.projectCards(w, h)[d.detail-detailsBox]
 		d.cardOffset = scrollPosition(key, d.cardOffset, card.height, len(card.lines))
 	}
 	return nil
@@ -552,7 +569,7 @@ func (d *dashboard) key(k tea.KeyPressMsg) tea.Cmd {
 	}
 	if d.list != historyList && (d.reading || d.detail != 0 || d.active().query == "") {
 		switch key {
-		case "1", "2", "3", "4":
+		case "1", "2", "3", "4", "5":
 			return d.focusBox(int(key[0] - '0'))
 		}
 	}
@@ -597,6 +614,9 @@ func (d *dashboard) key(k tea.KeyPressMsg) tea.Cmd {
 			d.scrollPreview(key)
 			return nil
 		}
+	}
+	if key == "ctrl+e" && d.list != historyList && d.detail != conversationBox {
+		return d.editNotes()
 	}
 	if !d.reading && d.detail != 0 {
 		return d.detailKey(key)

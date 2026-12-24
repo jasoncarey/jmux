@@ -75,31 +75,55 @@ func (d *dashboard) cardBox(number int, card projectCard) []string {
 	if d.detail == number {
 		start = min(d.cardOffset, max(0, len(card.lines)-card.height))
 	}
-	return d.numberedBox(number, card.lines[start:], card.width+2, card.height+2)
+	lines := card.lines[start:]
+	if number == notesBox && d.preview.notes != "" {
+		// Format only the visible rows of a long note.
+		card.lines = nil
+		for _, text := range lines[:min(card.height, len(lines))] {
+			card.line(bodyText, text)
+		}
+		lines = card.lines
+	}
+	return d.numberedBox(number, lines, card.width+2, card.height+2)
 }
 
 func (d *dashboard) projectBox(w, h int) []string {
-	details, history := d.projectCards(w, h)
-	out := d.cardBox(detailsBox, details)
-	if len(out)+history.height+2 < h {
-		out = append(out, tint(w, label, ""))
+	var out []string
+	for i, card := range d.projectCards(w, h) {
+		if card.height == 0 {
+			continue
+		}
+		if len(out) > 0 && h >= 26 {
+			out = append(out, tint(w, label, ""))
+		}
+		out = append(out, d.cardBox(detailsBox+i, card)...)
 	}
-	return append(out, d.cardBox(conversationBox, history)...)
+	return out
 }
 
-func (d *dashboard) projectCards(w, h int) (projectCard, projectCard) {
+func (d *dashboard) projectCards(w, h int) [3]projectCard {
 	details := d.projectDetails(w)
-	available := h - 4
-	if h >= 12 {
-		available--
-	} // Leave a blank line between the cards.
-	details.height = len(details.lines)
-	if details.height+7 > h {
-		details.height = min(details.height, available/2)
+	notes := d.projectNotes(w)
+	available := h - 6 // Three pairs of borders.
+	if h >= 26 {
+		available -= 2
+	}
+	notes.height = min(len(notes.lines), max(1, available/4))
+	available -= notes.height
+	details.height = min(len(details.lines), available/2)
+	// A short, stacked terminal fits only two cards with content.
+	if h < 9 {
+		available += 2
+		details.height = 0
+		if d.detail == detailsBox {
+			details.height = available
+		}
 	}
 	history := projectCard{width: w - 2, height: available - details.height}
-	d.projectHistory(&history)
-	return details, history
+	if history.height > 0 {
+		d.projectHistory(&history)
+	}
+	return [3]projectCard{details, history, notes}
 }
 
 func (d *dashboard) projectDetails(w int) projectCard {

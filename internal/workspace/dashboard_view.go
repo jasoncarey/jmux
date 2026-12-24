@@ -110,7 +110,11 @@ func (d *dashboard) numberedBox(number int, body []string, w, h int) []string {
 		badge = paint(3, canvas, sky, title)
 	}
 	lines := dashboardBox(body, w, h, color)
-	lines[0] = tint(2, color, "╭─") + badge + tint(w-5, color, strings.Repeat("─", w-6)+"╮")
+	if number == notesBox {
+		badge += tint(7, lavender, " Notes ")
+	}
+	rest := w - 2 - ansi.StringWidth(badge)
+	lines[0] = tint(2, color, "╭─") + badge + tint(rest, color, strings.Repeat("─", rest-1)+"╮")
 	return lines
 }
 
@@ -402,6 +406,9 @@ func (d *dashboard) status() (shade, string) {
 func (d *dashboard) footer(w int) string {
 	action := [...]string{"jump", "open", "resume"}[d.list]
 	keys := []shortcut{{"enter", action}, {"ctrl+j/k", "move"}}
+	if d.notePath() != "" {
+		keys = append(keys, shortcut{"ctrl+e", "notes"})
+	}
 	if d.list == agentsList {
 		if d.live.Panes[d.current().run.Pane].Question {
 			action = "chat"
@@ -456,6 +463,8 @@ func (d *dashboard) footer(w int) string {
 		keys = []shortcut{{"ctrl+j/k", "scroll"}, {"esc", "back"}}
 		if d.detail == conversationBox {
 			keys = append(keys, shortcut{"space", "read"})
+		} else if d.notePath() != "" {
+			keys = append(keys, shortcut{"ctrl+e", "notes"})
 		}
 	case d.searching:
 		keys = []shortcut{{"enter", "apply"}, {"esc", "clear"}}

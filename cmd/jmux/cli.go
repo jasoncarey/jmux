@@ -10,6 +10,7 @@ import (
 	"github.com/jasoncarey/jmux/internal/check"
 	"github.com/jasoncarey/jmux/internal/cleanup"
 	"github.com/jasoncarey/jmux/internal/inspect"
+	"github.com/jasoncarey/jmux/internal/note"
 	"github.com/jasoncarey/jmux/internal/prepare"
 	"github.com/jasoncarey/jmux/internal/provider"
 	"github.com/jasoncarey/jmux/internal/review"
@@ -33,6 +34,7 @@ const usage = `jmux · Git worktrees and coding agents in tmux
   jmux check [--timeout SEC] -- CMD record a noninteractive check
   jmux inspect [--json]             show repository instructions and check evidence
   jmux review [--base REF] -- A B   review local or PR changes with two adapters
+  jmux notes [show | --stdin]       edit, print or replace private worktree notes
   jmux task list | ACTION ID        new, edit, show or handoff a private task
   jmux transcript list|search|show  find archived conversations in this worktree
   jmux prepare commit | pr BASE     draft from staged files or committed PR changes
@@ -86,6 +88,8 @@ func run(args []string) (int, error) {
 func dispatch(db *store.DB, cmd string, args []string) (int, error) {
 	origin, _ := os.Getwd()
 	switch cmd {
+	case "notes":
+		return note.Run(db, args)
 	case "task":
 		return task.Run(db, args)
 	case "transcript":

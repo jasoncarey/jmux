@@ -443,6 +443,39 @@ func TestDashboardAgentViewport(t *testing.T) {
 	}
 }
 
+func TestDashboardNotesBox(t *testing.T) {
+	d := dashboard{width: 112, height: 24, agentTrees: map[string]item{
+		"/api": {path: "/api"}, "/web": {path: "/web"},
+	}}
+	d.active().rows = []dashboardRow{
+		{key: "a", title: "api", path: "/api", app: "codex"},
+		{key: "b", title: "web", path: "/web", app: "claude"},
+	}
+	d.preview.thread = transcript.Conversation{ID: "chat", Provider: "codex"}
+	d.preview.notes = "Check totals\n" + strings.Repeat("more notes\n", 120) + "Last reminder"
+	screen := ansi.Strip(d.View().Content)
+	before, after, ok := strings.Cut(screen, "[5] Notes")
+	if !ok || !strings.Contains(before, "Live conversation") || !strings.Contains(after, "Check totals") || strings.Contains(screen, "Last reminder") {
+		t.Fatal(screen)
+	}
+	d.key(tea.KeyPressMsg{Code: '5', Text: "5"})
+	d.key(tea.KeyPressMsg{Code: tea.KeyEnd})
+	if !strings.Contains(ansi.Strip(d.View().Content), "Last reminder") || d.current().key != "a" {
+		t.Fatal(ansi.Strip(d.View().Content))
+	}
+	d.key(tea.KeyPressMsg{Code: tea.KeyEsc})
+	d.key(tea.KeyPressMsg{Code: 'j', Mod: tea.ModCtrl})
+	d.Update(dashboardPreview{generation: d.generation - 1, notes: "Stale reminder"})
+	if d.preview.notes != "" {
+		t.Fatal("stale notes survived a selection change")
+	}
+	d.Update(dashboardPreview{generation: d.generation, notes: "Review tax"})
+	screen = ansi.Strip(d.View().Content)
+	if d.current().key != "b" || strings.Contains(screen, "reminder") || !strings.Contains(screen, "Review tax") {
+		t.Fatal(screen)
+	}
+}
+
 func TestDashboardBoxFocus(t *testing.T) {
 	d := dashboard{width: 112, height: 16, pins: []string{"/api", "/web"}, live: attention.Snapshot{
 		Panes: map[string]attention.Pane{

@@ -396,6 +396,29 @@ print('{"findings":[]}')
         self.assertEqual(report["dirty_submodules"], ["library"])
         self.assertEqual([r["freshness"] for r in report["reviews"]], ["unknown", "unknown"])
 
+    def test_worktree_notes(self):
+        tree = self.home / "refund checkout"
+        self.cmd("git", "worktree", "add", "-q", "--detach", str(tree), cwd=self.repo)
+        sub = tree / "src"
+        sub.mkdir()
+        editor = self.home / "bin" / "edit"
+        editor.write_text('#!/bin/sh\necho "Check totals" >> "$1"\n')
+        editor.chmod(0o755)
+        self.env.update(VISUAL=str(editor))
+        self.cmd("jmux", "notes", cwd=sub)
+        self.assertEqual(self.cmd("jmux", "notes", "show", cwd=tree), "Check totals")
+        self.assertEqual(self.cmd("jmux", "notes", "show", cwd=self.repo), "")
+        self.assertEqual(self.cmd("jmux", "task", "list", cwd=tree), "")
+        self.assertEqual(self.cmd("git", "status", "--porcelain", cwd=tree), "")
+        editor.write_text('#!/bin/sh\necho newer | jmux notes --stdin\necho unsaved > "$1"\n')
+        self.cmd("jmux", "notes", cwd=tree, expected=1)
+        self.assertEqual(self.cmd("jmux", "notes", "show", cwd=sub), "newer")
+        draft, = (self.home / ".local/state/jmux").glob("unsaved-*.md")
+        self.assertEqual(draft.read_text(), "unsaved\n")
+        editor.write_text('#!/bin/sh\n: > "$1"\n')
+        self.cmd("jmux", "notes", cwd=tree)
+        self.assertEqual(self.cmd("jmux", "notes", "show", cwd=sub), "")
+
     def test_task_handoff(self):
         def task(*args, expected=0):
             return self.cmd("jmux", "task", *args, cwd=self.repo, expected=expected)
@@ -672,6 +695,42 @@ echo unsaved > "$1"
         self.wait(lambda: name in self.tmux("list-sessions", "-F", "#{session_name}"))
         self.wait_ready(name + ":")
 
+    def test_dashboard_notes(self):
+        tree = self.home / "refund checkout"
+        self.cmd("git", "worktree", "add", "-qb", "fix/refunds", str(tree), cwd=self.repo)
+        editor = self.home / "bin" / "edit"
+        editor.write_text("""#!/bin/sh
+cat "$1"
+echo "Editor ready"
+read -r line && echo "$line" >> "$1"
+""")
+        editor.chmod(0o755)
+        self.env.update(EDITOR=str(editor))
+        self.server()
+        pane = self.tmux("new-session", "-dP", "-F", "#{pane_id}", "-s", "refunds",
+                         "-c", str(tree), "exec jmux run codex")
+        self.wait_ready(pane)
+        self.attach()
+        self.popup_text("fix/refunds", b"\x06")
+        self.popup_text("Local pins", b"2")
+        self.popup_text("Editor ready", b"\x05")
+        self.popup_text("Main reminder", b"Main reminder\r")
+        self.popup_text("fix/refunds", b"\x0a")
+        self.popup_text("Editor ready", b"\x05")
+        self.popup_text("Check refunds", b"Check refunds\r")
+        self.popup_text("Main reminder", b"\x0b")
+        self.popup_text("Check refunds", b"1")
+        os.write(self.fd, b"\r")
+        self.wait(lambda: self.tmux("list-clients", "-F", "#{session_name}") == "refunds")
+        before = self.tmux("list-panes", "-a", "-F", "#{pane_id}")
+        view = self.popup_text("Editor ready", b"\x01N")
+        self.assertIn("Check refunds", view)
+        self.assertEqual(self.tmux("list-panes", "-a", "-F", "#{pane_id}"), before)
+        os.write(self.fd, b"Verify tax\r")
+        self.wait(lambda: self.cmd("jmux", "notes", "show", cwd=tree) == "Check refunds\nVerify tax")
+        self.assertEqual(self.cmd("jmux", "notes", "show", cwd=self.repo), "Main reminder")
+        self.popup_text("Verify tax", b"\x06")
+
     def test_dashboard_shortcuts(self):
         self.server()
         self.attach()
@@ -815,12 +874,18 @@ echo unsaved > "$1"
         tree = self.home / "checkout"
         self.cmd("git", "worktree", "add", "-qb", "fix/refunds", str(tree), cwd=self.repo)
         for name, path in [("primary", self.repo), ("renamed", tree)]:
+            subprocess.run(["jmux", "notes", "--stdin"], input=f"Reminder for {name}",
+                           text=True, check=True, cwd=path, env=self.env, timeout=10)
             pane = self.tmux("new-session", "-dP", "-F", "#{pane_id}", "-s", name,
                              "-c", str(path), "exec jmux run codex")
             self.wait_ready(pane)
-        view = self.popup_text("fix/refunds", b"\x01g")
+        view = self.popup_text("Reminder for renamed", b"\x01g")
+        self.assertIn("[5]", view)
+        self.assertIn("fix/refunds", view)
         self.assertIn("api", view)
         self.assertIn("no hook yet", view)
+        self.popup_text("Reminder for primary", b"\x0a")
+        self.popup_text("Reminder for renamed", b"\x0b")
         os.write(self.fd, b"api refunds\r")
         self.wait(lambda: self.tmux("list-clients", "-F", "#{session_name}") == "renamed")
 

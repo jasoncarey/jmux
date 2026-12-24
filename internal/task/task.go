@@ -2,19 +2,13 @@
 package task
 
 import (
-	"cmp"
 	"errors"
 	"fmt"
-	"io"
 	"os"
-	"path/filepath"
 	"regexp"
-	"strings"
-	"unicode"
-	"unicode/utf8"
 
 	"github.com/jasoncarey/jmux/internal/cleanup"
-	"github.com/jasoncarey/jmux/internal/command"
+	"github.com/jasoncarey/jmux/internal/note"
 	"github.com/jasoncarey/jmux/internal/repo"
 	"github.com/jasoncarey/jmux/internal/store"
 )
@@ -76,9 +70,9 @@ func writeNote(db *store.DB, path, id, action string, fromStdin bool) (int, erro
 	}
 	var body string
 	if fromStdin {
-		body, err = read(os.Stdin)
+		body, err = note.Read(os.Stdin, false)
 	} else {
-		body, err = edit(db.Root, initial)
+		body, err = note.Edit(db.Root, initial, false)
 	}
 	if err != nil {
 		return 1, err
@@ -92,7 +86,7 @@ func writeNote(db *store.DB, path, id, action string, fromStdin bool) (int, erro
 	}
 	version++
 	if err := save(db, path, id, version, kind, body); err != nil {
-		return 1, fmt.Errorf("saving %s version %d: %w", id, version, preserve(db.Root, body, err))
+		return 1, fmt.Errorf("saving %s version %d: %w", id, version, note.Preserve(db.Root, body, err))
 	}
 	fmt.Printf("%s · %s saved · version %d\n", id, kind, version)
 	return 0, nil
@@ -112,74 +106,6 @@ func save(db *store.DB, path, id string, version int, kind, body string) error {
 		return errors.New("task changed during edit")
 	}
 	return nil
-}
-
-func preserve(state, body string, cause error) error {
-	f, err := os.CreateTemp(state, "unsaved-*.md")
-	if err == nil {
-		_, writeErr := fmt.Fprintln(f, body)
-		err = errors.Join(writeErr, f.Close())
-	}
-	if err != nil {
-		return fmt.Errorf("%w (could not save draft: %v)", cause, err)
-	}
-	return fmt.Errorf("%w (draft saved to %s)", cause, f.Name())
-}
-
-func read(r io.Reader) (string, error) {
-	const limit = 1 << 20
-	data, err := io.ReadAll(io.LimitReader(r, limit+1))
-	if err != nil {
-		return "", err
-	}
-	if len(data) > limit || !utf8.Valid(data) {
-		return "", errors.New("expected up to 1 MiB of UTF-8 text")
-	}
-	body := strings.TrimSpace(strings.ReplaceAll(string(data), "\r\n", "\n"))
-	if body == "" {
-		return "", errors.New("empty note")
-	}
-	for _, r := range body {
-		if unicode.IsControl(r) && r != '\n' && r != '\t' {
-			return "", errors.New("invalid control character in note")
-		}
-	}
-	return body, nil
-}
-
-func edit(state, initial string) (string, error) {
-	dir, err := os.MkdirTemp(state, "draft-")
-	if err != nil {
-		return "", err
-	}
-	keep := false
-	defer func() {
-		if !keep {
-			cleanup.RemoveAll(dir)
-		}
-	}()
-	path := filepath.Join(dir, "note.md")
-	if initial != "" {
-		initial += "\n"
-	}
-	if err := os.WriteFile(path, []byte(initial), 0600); err != nil {
-		return "", err
-	}
-	editor := cmp.Or(os.Getenv("VISUAL"), os.Getenv("EDITOR"), "nvim")
-	if err := command.Interactive(editor, path); err != nil {
-		return "", err
-	}
-	f, err := os.OpenInRoot(dir, "note.md")
-	if err != nil {
-		return "", err
-	}
-	defer cleanup.Close(f)
-	body, err := read(f)
-	if err != nil {
-		keep = true
-		return "", fmt.Errorf("%w (draft saved to %s)", err, path)
-	}
-	return body, nil
 }
 
 func list(db *store.DB, path string) error {
